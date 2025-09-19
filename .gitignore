@@ -1,3 +1,8 @@
+# ===================================
+# Go Backend .gitignore
+# VLM HMI Warehouse Management System
+# ===================================
+
 # Binaries for programs and plugins
 *.exe
 *.exe~
@@ -10,6 +15,139 @@
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
+*.prof
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# Go coverage reports
+coverage.html
+coverage.out
+coverage.txt
+coverage.xml
+
+# Dependency directories
+vendor/
+
+# Build directories and binaries
+build/
+dist/
+bin/
+wms-operator
+wms-operator-*
+
+# Configuration files (keep only example)
+config.yaml
+config.yml
+config.json
+!config.example.*
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+wms.db*
+data/*.db
+data/*.sqlite*
+
+# Log files
+*.log
+logs/
+
+# Test results and reports
+*test_results*.json
+*_results_*.json
+comprehensive_test_results*.json
+live_test_results*.json
+simple_side_by_side_results*.json
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Air live reload tool
+tmp/
+.air/
+
+# GoLand IDE
+.idea/
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# Vim
+*.swp
+*.swo
+*~
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+auto-save-list
+tramp
+.\#*
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.directory
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
+*.orig
+
+# Security and secrets
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.local
+.env.production
+.env.test
+
+# Docker
+docker-compose.override.yml
+
+# Performance profiling
+*.pprof
+mem.prof
+cpu.prof
+profile.prof
+
+# Swagger generated files
+docs/swagger/
+
+# Local development
+local/
+.local/
+
+# JetBrains IDEs
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Archives
+*.tar.gz
+*.zip
+*.7z
+*.rar

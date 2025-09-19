@@ -1,0 +1,121 @@
+# WMS Operator Go Backend Configuration
+# Copy this file to config.yaml and modify as needed
+
+# Server configuration
+server:
+  port: 8080                    # HTTP server port
+  mode: release                 # Gin mode: debug, release, test
+  read_timeout: 30              # Read timeout in seconds
+  write_timeout: 30             # Write timeout in seconds
+
+# Database configuration
+database:
+  url: "wms.db"                # SQLite database file path
+  max_idle_conns: 10           # Maximum idle connections
+  max_open_conns: 100          # Maximum open connections
+  conn_max_lifetime: 3600      # Connection max lifetime in seconds
+
+# JWT authentication configuration
+jwt:
+  secret: "your-secret-key-change-this-in-production"  # JWT signing secret (CHANGE THIS!)
+  expiration: 1800             # Token expiration in seconds (30 minutes)
+  issuer: "wms-operator"       # JWT issuer
+
+# PLC/Modbus configuration
+plc:
+  ip: "192.168.110.250"         # PLC IP address
+  port: 502                    # Modbus TCP port
+  timeout: 10                  # Connection timeout in seconds
+  slave_id: 1                  # Modbus slave ID
+
+# WMS integration configuration
+wms:
+  host: "192.168.118.16"      # WMS server host
+  port: 8089                   # WMS server port
+  timeout: 30                  # Request timeout in seconds
+  retry_count: 3               # Number of retry attempts
+
+# Identity service configuration
+identity:
+  host: "192.168.118.16"      # Identity service host
+  port: 8089                   # Identity service port
+  timeout: 30                  # Request timeout in seconds
+
+# Logging configuration
+logging:
+  level: info                  # Log level: debug, info, warn, error
+  format: json                 # Log format: json, text
+  output: stdout               # Log output: stdout, stderr, file path
+
+# CORS configuration
+cors:
+  allowed_origins:
+    - "*"                      # Allowed origins (use specific domains in production)
+  allowed_methods:
+    - "GET"
+    - "POST"
+    - "PUT"
+    - "DELETE"
+    - "OPTIONS"
+  allowed_headers:
+    - "Origin"
+    - "Content-Type"
+    - "Accept"
+    - "Authorization"
+  allow_credentials: true
+
+# Rate limiting configuration (optional)
+rate_limit:
+  enabled: false               # Enable rate limiting
+  requests_per_minute: 100     # Requests per minute per IP
+  burst: 10                    # Burst size
+
+# Metrics configuration (optional)
+metrics:
+  enabled: false               # Enable metrics endpoint
+  path: "/metrics"             # Metrics endpoint path
+
+# Health check configuration
+health:
+  enabled: true                # Enable health check endpoint
+  path: "/health"              # Health check endpoint path
+
+# TLS/SSL configuration (optional)
+tls:
+  enabled: false               # Enable HTTPS
+  cert_file: ""                # Path to certificate file
+  key_file: ""                 # Path to private key file
+
+# Cache configuration (optional, for future use)
+cache:
+  enabled: false               # Enable caching
+  type: "memory"               # Cache type: memory, redis
+  ttl: 300                     # Default TTL in seconds
+  redis:
+    host: "localhost"
+    port: 6379
+    password: ""
+    db: 0
+
+# File upload configuration
+upload:
+  max_file_size: 10485760     # Maximum file size in bytes (10MB)
+  allowed_extensions:
+    - ".json"
+    - ".csv"
+    - ".xlsx"
+  upload_path: "./uploads"     # Upload directory path
+
+# Backup configuration
+backup:
+  enabled: false               # Enable automatic backups
+  interval: 86400              # Backup interval in seconds (24 hours)
+  retention_days: 30           # Number of days to retain backups
+  backup_path: "./backups"     # Backup directory path
+
+# Development configuration
+development:
+  auto_reload: false           # Auto-reload on file changes (development only)
+  debug_routes: false          # Print all routes on startup
+  mock_plc: false              # Use mock PLC for testing
+  mock_wms: false              # Use mock WMS for testing

@@ -1,0 +1,310 @@
+package response
+
+import (
+	"math"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+// Builder 响应构建器
+type Builder struct {
+	ctx      *gin.Context
+	response APIResponse
+}
+
+// NewBuilder 创建新的响应构建器
+func NewBuilder(c *gin.Context) *Builder {
+	requestID := c.GetString("request_id")
+	if requestID == "" {
+		requestID = uuid.New().String()
+		c.Set("request_id", requestID)
+	}
+
+	version := c.GetString("api_version")
+	if version == "" {
+		version = "v1"
+	}
+
+	return &Builder{
+		ctx: c,
+		response: APIResponse{
+			Success: true,
+			Meta: &Meta{
+				Timestamp: time.Now().UTC(),
+				RequestID: requestID,
+				Version:   version,
+			},
+			Errors: make([]Error, 0),
+		},
+	}
+}
+
+// Success 设置成功响应
+func (b *Builder) Success() *Builder {
+	b.response.Success = true
+	return b
+}
+
+// Error 设置错误响应
+func (b *Builder) Error() *Builder {
+	b.response.Success = false
+	return b
+}
+
+// Data 设置响应数据
+func (b *Builder) Data(data interface{}) *Builder {
+	b.response.Data = data
+	return b
+}
+
+// List 设置列表响应数据
+func (b *Builder) List(items interface{}, pagination *Pagination) *Builder {
+	b.response.Data = ListResponse{
+		Items:      items,
+		Pagination: pagination,
+	}
+	if pagination != nil {
+		b.response.Meta.Pagination = pagination
+	}
+	return b
+}
+
+// AddError 添加错误信息
+func (b *Builder) AddError(code, message string) *Builder {
+	b.response.Success = false
+	b.response.Errors = append(b.response.Errors, Error{
+		Code:      code,
+		Message:   message,
+		Timestamp: time.Now().UTC(),
+	})
+	return b
+}
+
+// AddFieldError 添加字段验证错误
+func (b *Builder) AddFieldError(field, code, message string) *Builder {
+	b.response.Success = false
+	b.response.Errors = append(b.response.Errors, Error{
+		Code:      code,
+		Message:   message,
+		Field:     field,
+		Timestamp: time.Now().UTC(),
+	})
+	return b
+}
+
+// AddDetailedError 添加详细错误信息
+func (b *Builder) AddDetailedError(code, message, details string, metadata map[string]interface{}) *Builder {
+	b.response.Success = false
+	b.response.Errors = append(b.response.Errors, Error{
+		Code:      code,
+		Message:   message,
+		Details:   details,
+		Metadata:  metadata,
+		Timestamp: time.Now().UTC(),
+	})
+	return b
+}
+
+// SetPagination 设置分页信息
+func (b *Builder) SetPagination(page, size int, total int64) *Builder {
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 {
+		size = 20
+	}
+
+	pages := int(math.Ceil(float64(total) / float64(size)))
+	hasNext := page < pages
+	hasPrev := page > 1
+
+	var nextPage, prevPage *int
+	if hasNext {
+		next := page + 1
+		nextPage = &next
+	}
+	if hasPrev {
+		prev := page - 1
+		prevPage = &prev
+	}
+
+	pagination := &Pagination{
+		Page:     page,
+		Size:     size,
+		Total:    total,
+		Pages:    pages,
+		HasNext:  hasNext,
+		HasPrev:  hasPrev,
+		NextPage: nextPage,
+		PrevPage: prevPage,
+	}
+
+	b.response.Meta.Pagination = pagination
+	return b
+}
+
+// SetPerformance 设置性能指标
+func (b *Builder) SetPerformance(duration time.Duration, dbQueries, cacheHits, cacheMisses int) *Builder {
+	b.response.Meta.Performance = &Performance{
+		Duration:    duration.String(),
+		DBQueries:   dbQueries,
+		CacheHits:   cacheHits,
+		CacheMisses: cacheMisses,
+	}
+	return b
+}
+
+// JSON 发送JSON响应
+func (b *Builder) JSON(statusCode int) {
+	// 记录响应时间
+	if startTime, exists := b.ctx.Get("start_time"); exists {
+		if start, ok := startTime.(time.Time); ok {
+			duration := time.Since(start)
+			if b.response.Meta.Performance == nil {
+				b.response.Meta.Performance = &Performance{}
+			}
+			b.response.Meta.Performance.Duration = duration.String()
+		}
+	}
+
+	b.ctx.JSON(statusCode, b.response)
+}
+
+// 便捷方法
+
+// OK 发送成功响应 (200)
+func (b *Builder) OK() {
+	b.Success().JSON(StatusOK)
+}
+
+// Created 发送创建成功响应 (201)
+func (b *Builder) Created() {
+	b.Success().JSON(StatusCreated)
+}
+
+// Accepted 发送接受响应 (202)
+func (b *Builder) Accepted() {
+	b.Success().JSON(StatusAccepted)
+}
+
+// NoContent 发送无内容响应 (204)
+func (b *Builder) NoContent() {
+	b.Success().JSON(StatusNoContent)
+}
+
+// BadRequest 发送错误请求响应 (400)
+func (b *Builder) BadRequest() {
+	b.Error().JSON(StatusBadRequest)
+}
+
+// Unauthorized 发送未授权响应 (401)
+func (b *Builder) Unauthorized() {
+	b.Error().JSON(StatusUnauthorized)
+}
+
+// Forbidden 发送禁止访问响应 (403)
+func (b *Builder) Forbidden() {
+	b.Error().JSON(StatusForbidden)
+}
+
+// NotFound 发送未找到响应 (404)
+func (b *Builder) NotFound() {
+	b.Error().JSON(StatusNotFound)
+}
+
+// Conflict 发送冲突响应 (409)
+func (b *Builder) Conflict() {
+	b.Error().JSON(StatusConflict)
+}
+
+// UnprocessableEntity 发送无法处理实体响应 (422)
+func (b *Builder) UnprocessableEntity() {
+	b.Error().JSON(StatusUnprocessableEntity)
+}
+
+// TooManyRequests 发送请求过多响应 (429)
+func (b *Builder) TooManyRequests() {
+	b.Error().JSON(StatusTooManyRequests)
+}
+
+// InternalServerError 发送内部服务器错误响应 (500)
+func (b *Builder) InternalServerError() {
+	b.Error().JSON(StatusInternalServerError)
+}
+
+// 全局便捷函数
+
+// Success 创建成功响应
+func Success(c *gin.Context, data interface{}) {
+	NewBuilder(c).Data(data).OK()
+}
+
+// SuccessWithMeta 创建带元数据的成功响应
+func SuccessWithMeta(c *gin.Context, data interface{}, pagination *Pagination) {
+	builder := NewBuilder(c).Data(data)
+	if pagination != nil {
+		builder.SetPagination(pagination.Page, pagination.Size, pagination.Total)
+	}
+	builder.OK()
+}
+
+// SuccessList 创建列表成功响应
+func SuccessList(c *gin.Context, items interface{}, page, size int, total int64) {
+	NewBuilder(c).List(items, nil).SetPagination(page, size, total).OK()
+}
+
+// Created 创建资源创建成功响应
+func Created(c *gin.Context, data interface{}) {
+	NewBuilder(c).Data(data).Created()
+}
+
+// NoContent 创建无内容响应
+func NoContent(c *gin.Context) {
+	NewBuilder(c).NoContent()
+}
+
+// BadRequestError 创建错误请求响应
+func BadRequestError(c *gin.Context, code, message string) {
+	NewBuilder(c).AddError(code, message).BadRequest()
+}
+
+// ValidationError 创建验证错误响应
+func ValidationError(c *gin.Context, errors []Error) {
+	builder := NewBuilder(c).Error()
+	for _, err := range errors {
+		builder.response.Errors = append(builder.response.Errors, err)
+	}
+	builder.UnprocessableEntity()
+}
+
+// UnauthorizedError 创建未授权响应
+func UnauthorizedError(c *gin.Context, message string) {
+	NewBuilder(c).AddError("UNAUTHORIZED", message).Unauthorized()
+}
+
+// ForbiddenError 创建禁止访问响应
+func ForbiddenError(c *gin.Context, message string) {
+	NewBuilder(c).AddError("FORBIDDEN", message).Forbidden()
+}
+
+// NotFoundError 创建未找到响应
+func NotFoundError(c *gin.Context, resource string) {
+	NewBuilder(c).AddError("NOT_FOUND", resource+" not found").NotFound()
+}
+
+// ConflictError 创建冲突响应
+func ConflictError(c *gin.Context, message string) {
+	NewBuilder(c).AddError("CONFLICT", message).Conflict()
+}
+
+// InternalError 创建内部错误响应
+func InternalError(c *gin.Context, message string) {
+	NewBuilder(c).AddError("INTERNAL_ERROR", message).InternalServerError()
+}
+
+// ErrorWithCode 创建自定义错误码响应
+func ErrorWithCode(c *gin.Context, statusCode int, code, message string) {
+	NewBuilder(c).AddError(code, message).JSON(statusCode)
+}
