@@ -1,0 +1,495 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+
+	"go-backend/internal/application/service"
+	inventoryentity "go-backend/internal/domain/inventory/entity"
+	"go-backend/internal/shared/types"
+	"go-backend/pkg/response"
+
+	"github.com/gin-gonic/gin"
+)
+
+type InventoryHandler struct {
+	inventoryService service.InventoryService
+	logger           types.Logger
+}
+
+func NewInventoryHandler(inventoryService service.InventoryService, logger types.Logger) *InventoryHandler {
+	return &InventoryHandler{
+		inventoryService: inventoryService,
+		logger:           logger,
+	}
+}
+
+// RegisterRoutes implements the Handler interface
+func (h *InventoryHandler) RegisterRoutes(router types.RouteGroup) {
+	inventoryGroup := router.Group("/inventory")
+	{
+		// Inventory items CRUD
+		inventoryGroup.GET("/items", h.ListInventoryItems)
+		inventoryGroup.POST("/items", h.CreateInventoryItem)
+		inventoryGroup.GET("/items/:id", h.GetInventoryItem)
+		inventoryGroup.PUT("/items/:id", h.UpdateInventoryItem)
+
+		// Inventory operations
+		inventoryGroup.POST("/allocate", h.AllocateInventory)
+		inventoryGroup.POST("/deallocate", h.DeallocateInventory)
+		inventoryGroup.POST("/move", h.MoveInventory)
+		inventoryGroup.POST("/adjust", h.AdjustInventory)
+
+		// Inventory analytics
+		inventoryGroup.GET("/items/:id/movements", h.GetInventoryMovements)
+		inventoryGroup.GET("/locations/:location_id/items", h.GetLocationInventory)
+		inventoryGroup.GET("/statistics", h.GetInventoryStatistics)
+		inventoryGroup.GET("/low-stock", h.GetLowStockItems)
+
+		// Inventory optimization
+		inventoryGroup.POST("/optimize-placement", h.OptimizeInventoryPlacement)
+	}
+}
+
+// GetInventoryItem godoc
+// @Summary Get inventory item by ID
+// @Description Get detailed information about a specific inventory item
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param id path string true "Inventory Item ID"
+// @Success 200 {object} response.Response{data=inventoryentity.InventoryItem}
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/items/{id} [get]
+func (h *InventoryHandler) GetInventoryItem(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Inventory item ID is required", nil)
+		return
+	}
+
+	item, err := h.inventoryService.GetInventoryItem(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get inventory item", err)
+		return
+	}
+
+	if item == nil {
+		response.Error(c, http.StatusNotFound, "Inventory item not found", nil)
+		return
+	}
+
+	response.Success(c, item)
+}
+
+// ListInventoryItems godoc
+// @Summary List inventory items
+// @Description Get a paginated list of inventory items with optional filters
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param page query int false "Page number" default(1)
+// @Param size query int false "Page size" default(20)
+// @Param location_id query string false "Filter by location ID"
+// @Param status query string false "Filter by status"
+// @Param item_code query string false "Filter by item code"
+// @Success 200 {object} response.Response{data=response.PagedResponse{items=[]inventoryentity.InventoryItem}}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/items [get]
+func (h *InventoryHandler) ListInventoryItems(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	locationID := c.Query("location_id")
+	status := c.Query("status")
+	itemCode := c.Query("item_code")
+
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+
+	filter := &service.InventoryFilter{
+		LocationID: locationID,
+		Status:     status,
+		ItemCode:   itemCode,
+		Page:       page,
+		Size:       size,
+	}
+
+	items, total, err := h.inventoryService.ListInventoryItems(c.Request.Context(), filter)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to list inventory items", err)
+		return
+	}
+
+	pagedResponse := response.PagedResponse{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		Size:       size,
+		TotalPages: (total + int64(size) - 1) / int64(size),
+	}
+
+	response.Success(c, pagedResponse)
+}
+
+// CreateInventoryItem godoc
+// @Summary Create new inventory item
+// @Description Create a new inventory item in the system
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.CreateInventoryItemRequest true "Create inventory item request"
+// @Success 201 {object} response.Response{data=inventoryentity.InventoryItem}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/items [post]
+func (h *InventoryHandler) CreateInventoryItem(c *gin.Context) {
+	var req service.CreateInventoryItemRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	item, err := h.inventoryService.CreateInventoryItem(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to create inventory item", err)
+		return
+	}
+
+	response.Success(c, item)
+}
+
+// UpdateInventoryItem godoc
+// @Summary Update inventory item
+// @Description Update an existing inventory item
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param id path string true "Inventory Item ID"
+// @Param request body service.UpdateInventoryItemRequest true "Update inventory item request"
+// @Success 200 {object} response.Response{data=inventoryentity.InventoryItem}
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/items/{id} [put]
+func (h *InventoryHandler) UpdateInventoryItem(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Inventory item ID is required", nil)
+		return
+	}
+
+	var req service.UpdateInventoryItemRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	item, err := h.inventoryService.UpdateInventoryItem(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update inventory item", err)
+		return
+	}
+
+	if item == nil {
+		response.Error(c, http.StatusNotFound, "Inventory item not found", nil)
+		return
+	}
+
+	response.Success(c, item)
+}
+
+// AllocateInventory godoc
+// @Summary Allocate inventory for order
+// @Description Allocate inventory items based on allocation strategy
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.AllocateInventoryRequest true "Allocate inventory request"
+// @Success 200 {object} response.Response{data=inventoryentity.AllocationResult}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/allocate [post]
+func (h *InventoryHandler) AllocateInventory(c *gin.Context) {
+	var req service.AllocateInventoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	result, err := h.inventoryService.AllocateInventory(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to allocate inventory", err)
+		return
+	}
+
+	response.Success(c, result)
+}
+
+// DeallocateInventory godoc
+// @Summary Deallocate inventory
+// @Description Release allocated inventory items back to available pool
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.DeallocateInventoryRequest true "Deallocate inventory request"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/deallocate [post]
+func (h *InventoryHandler) DeallocateInventory(c *gin.Context) {
+	var req service.DeallocateInventoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	err := h.inventoryService.DeallocateInventory(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to deallocate inventory", err)
+		return
+	}
+
+	response.Success(c, "Inventory deallocated successfully")
+}
+
+// MoveInventory godoc
+// @Summary Move inventory between locations
+// @Description Move inventory items from one location to another
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.MoveInventoryRequest true "Move inventory request"
+// @Success 200 {object} response.Response{data=inventoryentity.InventoryMovement}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/move [post]
+func (h *InventoryHandler) MoveInventory(c *gin.Context) {
+	var req service.MoveInventoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	movement, err := h.inventoryService.MoveInventory(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to move inventory", err)
+		return
+	}
+
+	response.Success(c, movement)
+}
+
+// AdjustInventory godoc
+// @Summary Adjust inventory quantity
+// @Description Adjust inventory quantity for cycle counting or corrections
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.AdjustInventoryRequest true "Adjust inventory request"
+// @Success 200 {object} response.Response{data=inventoryentity.InventoryAdjustment}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/adjust [post]
+func (h *InventoryHandler) AdjustInventory(c *gin.Context) {
+	var req service.AdjustInventoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	adjustment, err := h.inventoryService.AdjustInventory(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to adjust inventory", err)
+		return
+	}
+
+	response.Success(c, adjustment)
+}
+
+// GetInventoryMovements godoc
+// @Summary Get inventory movement history
+// @Description Get movement history for a specific inventory item
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param id path string true "Inventory Item ID"
+// @Param page query int false "Page number" default(1)
+// @Param size query int false "Page size" default(20)
+// @Success 200 {object} response.Response{data=response.PagedResponse{items=[]inventoryentity.InventoryMovement}}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/items/{id}/movements [get]
+func (h *InventoryHandler) GetInventoryMovements(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Inventory item ID is required", nil)
+		return
+	}
+
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+
+	movements, total, err := h.inventoryService.GetInventoryMovements(c.Request.Context(), id, page, size)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get inventory movements", err)
+		return
+	}
+
+	pagedResponse := response.PagedResponse{
+		Items:      movements,
+		Total:      total,
+		Page:       page,
+		Size:       size,
+		TotalPages: (total + int64(size) - 1) / int64(size),
+	}
+
+	response.Success(c, pagedResponse)
+}
+
+// GetLocationInventory godoc
+// @Summary Get inventory by location
+// @Description Get all inventory items at a specific location
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param location_id path string true "Location ID"
+// @Param page query int false "Page number" default(1)
+// @Param size query int false "Page size" default(20)
+// @Success 200 {object} response.Response{data=response.PagedResponse{items=[]inventoryentity.InventoryItem}}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/locations/{location_id}/items [get]
+func (h *InventoryHandler) GetLocationInventory(c *gin.Context) {
+	locationID := c.Param("location_id")
+	if locationID == "" {
+		response.Error(c, http.StatusBadRequest, "Location ID is required", nil)
+		return
+	}
+
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+
+	items, total, err := h.inventoryService.GetLocationInventory(c.Request.Context(), locationID, page, size)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get location inventory", err)
+		return
+	}
+
+	pagedResponse := response.PagedResponse{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		Size:       size,
+		TotalPages: (total + int64(size) - 1) / int64(size),
+	}
+
+	response.Success(c, pagedResponse)
+}
+
+// GetInventoryStatistics godoc
+// @Summary Get inventory statistics
+// @Description Get comprehensive inventory statistics and KPIs
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=inventoryentity.InventoryStatistics}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/statistics [get]
+func (h *InventoryHandler) GetInventoryStatistics(c *gin.Context) {
+	stats, err := h.inventoryService.GetInventoryStatistics(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get inventory statistics", err)
+		return
+	}
+
+	response.Success(c, stats)
+}
+
+// OptimizeInventoryPlacement godoc
+// @Summary Optimize inventory placement
+// @Description Suggest optimal placement for inventory items based on ABC analysis and access patterns
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param request body service.OptimizeInventoryPlacementRequest true "Optimize placement request"
+// @Success 200 {object} response.Response{data=inventoryentity.PlacementOptimizationResult}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/optimize-placement [post]
+func (h *InventoryHandler) OptimizeInventoryPlacement(c *gin.Context) {
+	var req service.OptimizeInventoryPlacementRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request body", err)
+		return
+	}
+
+	result, err := h.inventoryService.OptimizeInventoryPlacement(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to optimize inventory placement", err)
+		return
+	}
+
+	response.Success(c, result)
+}
+
+// GetLowStockItems godoc
+// @Summary Get low stock items
+// @Description Get items that are below minimum stock levels
+// @Tags inventory
+// @Accept json
+// @Produce json
+// @Param page query int false "Page number" default(1)
+// @Param size query int false "Page size" default(20)
+// @Success 200 {object} response.Response{data=response.PagedResponse{items=[]inventoryentity.InventoryItem}}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/inventory/low-stock [get]
+func (h *InventoryHandler) GetLowStockItems(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+
+	items, total, err := h.inventoryService.GetLowStockItems(c.Request.Context(), page, size)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get low stock items", err)
+		return
+	}
+
+	pagedResponse := response.PagedResponse{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		Size:       size,
+		TotalPages: (total + int64(size) - 1) / int64(size),
+	}
+
+	response.Success(c, pagedResponse)
+}
+

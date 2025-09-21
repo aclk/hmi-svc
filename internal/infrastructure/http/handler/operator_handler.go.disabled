@@ -1,0 +1,1020 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	operatorentity "go-backend/internal/domain/operator/entity"
+	operatorservice "go-backend/internal/domain/operator/service"
+	"go-backend/internal/shared/types"
+	"go-backend/pkg/response"
+)
+
+// OperatorHandler 操作员处理器
+type OperatorHandler struct {
+	operatorService          operatorservice.OperatorService
+	workloadBalancerService  operatorservice.WorkloadBalancerService
+	logger                   types.Logger
+}
+
+// NewOperatorHandler 创建操作员处理器
+func NewOperatorHandler(
+	operatorService operatorservice.OperatorService,
+	workloadBalancerService operatorservice.WorkloadBalancerService,
+	logger types.Logger,
+) *OperatorHandler {
+	return &OperatorHandler{
+		operatorService:          operatorService,
+		workloadBalancerService:  workloadBalancerService,
+		logger:                   logger,
+	}
+}
+
+// RegisterRoutes 注册路由
+func (h *OperatorHandler) RegisterRoutes(router types.RouteGroup) {
+	operatorGroup := router.Group("/operators")
+	{
+		// 操作员基础操作
+		operatorGroup.POST("", h.CreateOperator)
+		operatorGroup.GET("/:id", h.GetOperator)
+		operatorGroup.PUT("/:id", h.UpdateOperator)
+		operatorGroup.DELETE("/:id", h.DeleteOperator)
+		operatorGroup.GET("", h.ListOperators)
+
+		// 操作员状态管理
+		operatorGroup.POST("/:id/shift/start", h.StartShift)
+		operatorGroup.POST("/:id/shift/end", h.EndShift)
+		operatorGroup.POST("/:id/break/start", h.StartBreak)
+		operatorGroup.POST("/:id/break/end", h.EndBreak)
+
+		// 工作流分配
+		operatorGroup.POST("/:id/workflows", h.AssignWorkflow)
+		operatorGroup.POST("/workflows/complete", h.CompleteWorkflow)
+		operatorGroup.GET("/:id/workflows", h.GetOperatorWorkflows)
+
+		// 绩效管理
+		operatorGroup.PUT("/:id/performance", h.UpdatePerformance)
+		operatorGroup.GET("/:id/performance", h.GetPerformance)
+		operatorGroup.GET("/performance/ranking", h.GetPerformanceRanking)
+
+		// 查询和过滤
+		operatorGroup.GET("/available", h.GetAvailableOperators)
+		operatorGroup.GET("/by-skill", h.GetOperatorsBySkill)
+		operatorGroup.GET("/statistics", h.GetOperatorStatistics)
+	}
+
+	// 工作负载均衡器路由
+	balancerGroup := router.Group("/workload-balancers")
+	{
+		// 均衡器基础操作
+		balancerGroup.POST("", h.CreateWorkloadBalancer)
+		balancerGroup.GET("/:id", h.GetWorkloadBalancer)
+		balancerGroup.PUT("/:id", h.UpdateWorkloadBalancer)
+		balancerGroup.DELETE("/:id", h.DeleteWorkloadBalancer)
+		balancerGroup.GET("", h.ListWorkloadBalancers)
+
+		// 自动分配
+		balancerGroup.POST("/assign", h.AssignWorkflowAutomatically)
+		balancerGroup.POST("/assignments/:workflowId/complete", h.CompleteAssignment)
+		balancerGroup.POST("/:id/rebalance", h.RebalanceWorkloads)
+
+		// 统计
+		balancerGroup.GET("/statistics", h.GetWorkloadStatistics)
+	}
+}
+
+// CreateOperator 创建操作员
+// @Summary 创建操作员
+// @Description 创建新的操作员
+// @Tags 操作员管理
+// @Accept json
+// @Produce json
+// @Param request body operatorservice.CreateOperatorRequest true "创建操作员请求"
+// @Success 201 {object} response.Response{data=operatorservice.OperatorDetail}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators [post]
+func (h *OperatorHandler) CreateOperator(c *gin.Context) {
+	var req operatorservice.CreateOperatorRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	operator, err := h.operatorService.CreateOperator(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to create operator", err)
+		return
+	}
+
+	operatorDetail := h.convertToOperatorDetail(operator)
+	response.Success(c, http.StatusCreated, "Operator created successfully", operatorDetail)
+}
+
+// GetOperator 获取操作员
+// @Summary 获取操作员
+// @Description 根据ID获取操作员详细信息
+// @Tags 操作员管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response{data=operatorservice.OperatorDetail}
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id} [get]
+func (h *OperatorHandler) GetOperator(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	operator, err := h.operatorService.GetOperator(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusNotFound, "Operator not found", err)
+		return
+	}
+
+	operatorDetail := h.convertToOperatorDetail(operator)
+	response.Success(c, http.StatusOK, "Operator retrieved successfully", operatorDetail)
+}
+
+// UpdateOperator 更新操作员
+// @Summary 更新操作员
+// @Description 更新操作员信息
+// @Tags 操作员管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Param request body operatorservice.UpdateOperatorRequest true "更新操作员请求"
+// @Success 200 {object} response.Response{data=operatorservice.OperatorDetail}
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id} [put]
+func (h *OperatorHandler) UpdateOperator(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	var req operatorservice.UpdateOperatorRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	operator, err := h.operatorService.UpdateOperator(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update operator", err)
+		return
+	}
+
+	operatorDetail := h.convertToOperatorDetail(operator)
+	response.Success(c, http.StatusOK, "Operator updated successfully", operatorDetail)
+}
+
+// DeleteOperator 删除操作员
+// @Summary 删除操作员
+// @Description 删除指定的操作员
+// @Tags 操作员管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id} [delete]
+func (h *OperatorHandler) DeleteOperator(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	err := h.operatorService.DeleteOperator(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to delete operator", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Operator deleted successfully", nil)
+}
+
+// ListOperators 列出操作员
+// @Summary 列出操作员
+// @Description 获取操作员列表，支持分页和过滤
+// @Tags 操作员管理
+// @Accept json
+// @Produce json
+// @Param page query int false "页码" default(1)
+// @Param limit query int false "每页数量" default(20)
+// @Param status query string false "状态过滤"
+// @Param department query string false "部门过滤"
+// @Param work_station query string false "工作站过滤"
+// @Param available query bool false "是否可用"
+// @Success 200 {object} response.PageResponse{data=[]operatorservice.OperatorInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators [get]
+func (h *OperatorHandler) ListOperators(c *gin.Context) {
+	// 解析分页参数
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	offset := (page - 1) * limit
+
+	// 构建过滤器
+	filter := operatorservice.OperatorFilter{
+		SortBy:    c.DefaultQuery("sort_by", "created_at"),
+		SortOrder: c.DefaultQuery("sort_order", "desc"),
+	}
+
+	if status := c.Query("status"); status != "" {
+		filter.Status = (*operatorentity.OperatorStatus)(&status)
+	}
+	if department := c.Query("department"); department != "" {
+		filter.Department = &department
+	}
+	if workStation := c.Query("work_station"); workStation != "" {
+		filter.WorkStation = &workStation
+	}
+	if available := c.Query("available"); available != "" {
+		if avail, err := strconv.ParseBool(available); err == nil {
+			filter.Available = &avail
+		}
+	}
+
+	operators, total, err := h.operatorService.ListOperators(c.Request.Context(), filter, offset, limit)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to list operators", err)
+		return
+	}
+
+	operatorInfos := make([]operatorservice.OperatorInfo, len(operators))
+	for i, operator := range operators {
+		operatorInfos[i] = h.convertToOperatorInfo(operator)
+	}
+
+	response.PageSuccess(c, http.StatusOK, "Operators retrieved successfully", operatorInfos, total, page, limit)
+}
+
+// StartShift 开始班次
+// @Summary 开始班次
+// @Description 操作员开始工作班次
+// @Tags 操作员状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Param request body operatorservice.StartShiftRequest true "开始班次请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/shift/start [post]
+func (h *OperatorHandler) StartShift(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	var req operatorservice.StartShiftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.operatorService.StartShift(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to start shift", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Shift started successfully", nil)
+}
+
+// EndShift 结束班次
+// @Summary 结束班次
+// @Description 操作员结束工作班次
+// @Tags 操作员状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/shift/end [post]
+func (h *OperatorHandler) EndShift(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	err := h.operatorService.EndShift(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to end shift", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Shift ended successfully", nil)
+}
+
+// StartBreak 开始休息
+// @Summary 开始休息
+// @Description 操作员开始休息
+// @Tags 操作员状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Param request body operatorservice.StartBreakRequest true "开始休息请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/break/start [post]
+func (h *OperatorHandler) StartBreak(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	var req operatorservice.StartBreakRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.operatorService.StartBreak(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to start break", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Break started successfully", nil)
+}
+
+// EndBreak 结束休息
+// @Summary 结束休息
+// @Description 操作员结束休息
+// @Tags 操作员状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/break/end [post]
+func (h *OperatorHandler) EndBreak(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	err := h.operatorService.EndBreak(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to end break", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Break ended successfully", nil)
+}
+
+// AssignWorkflow 分配工作流
+// @Summary 分配工作流
+// @Description 为操作员分配工作流
+// @Tags 工作流分配
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Param request body operatorservice.AssignWorkflowRequest true "分配工作流请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/workflows [post]
+func (h *OperatorHandler) AssignWorkflow(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	var req operatorservice.AssignWorkflowRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	// 确保请求中的操作员ID与路径参数一致
+	req.OperatorID = id
+
+	err := h.operatorService.AssignWorkflow(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to assign workflow", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflow assigned successfully", nil)
+}
+
+// CompleteWorkflow 完成工作流
+// @Summary 完成工作流
+// @Description 完成工作流任务
+// @Tags 工作流分配
+// @Accept json
+// @Produce json
+// @Param request body operatorservice.CompleteWorkflowRequest true "完成工作流请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/workflows/complete [post]
+func (h *OperatorHandler) CompleteWorkflow(c *gin.Context) {
+	var req operatorservice.CompleteWorkflowRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.operatorService.CompleteWorkflow(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to complete workflow", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflow completed successfully", nil)
+}
+
+// GetOperatorWorkflows 获取操作员工作流
+// @Summary 获取操作员工作流
+// @Description 获取操作员当前分配的工作流列表
+// @Tags 工作流分配
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response{data=[]operatorentity.WorkloadAssignment}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/workflows [get]
+func (h *OperatorHandler) GetOperatorWorkflows(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	workflows, err := h.operatorService.GetOperatorWorkflows(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get operator workflows", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Operator workflows retrieved successfully", workflows)
+}
+
+// UpdatePerformance 更新绩效
+// @Summary 更新绩效
+// @Description 更新操作员绩效数据
+// @Tags 绩效管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Param request body operatorservice.UpdatePerformanceRequest true "更新绩效请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/performance [put]
+func (h *OperatorHandler) UpdatePerformance(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	var req operatorservice.UpdatePerformanceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.operatorService.UpdatePerformance(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update performance", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Performance updated successfully", nil)
+}
+
+// GetPerformance 获取绩效
+// @Summary 获取绩效
+// @Description 获取操作员绩效数据
+// @Tags 绩效管理
+// @Accept json
+// @Produce json
+// @Param id path string true "操作员ID"
+// @Success 200 {object} response.Response{data=operatorentity.OperatorPerformance}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/{id}/performance [get]
+func (h *OperatorHandler) GetPerformance(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Operator ID is required", nil)
+		return
+	}
+
+	performance, err := h.operatorService.GetPerformance(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get performance", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Performance retrieved successfully", performance)
+}
+
+// GetPerformanceRanking 获取绩效排名
+// @Summary 获取绩效排名
+// @Description 获取操作员绩效排名
+// @Tags 绩效管理
+// @Accept json
+// @Produce json
+// @Param limit query int false "排名数量限制" default(10)
+// @Param period query string false "统计周期" default(monthly)
+// @Success 200 {object} response.Response{data=[]operatorservice.OperatorInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/performance/ranking [get]
+func (h *OperatorHandler) GetPerformanceRanking(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
+	period := c.DefaultQuery("period", "monthly")
+
+	operators, err := h.operatorService.GetPerformanceRanking(c.Request.Context(), limit, period)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get performance ranking", err)
+		return
+	}
+
+	operatorInfos := make([]operatorservice.OperatorInfo, len(operators))
+	for i, operator := range operators {
+		operatorInfos[i] = h.convertToOperatorInfo(operator)
+	}
+
+	response.Success(c, http.StatusOK, "Performance ranking retrieved successfully", operatorInfos)
+}
+
+// GetAvailableOperators 获取可用操作员
+// @Summary 获取可用操作员
+// @Description 获取指定工作站的可用操作员
+// @Tags 查询和过滤
+// @Accept json
+// @Produce json
+// @Param work_station query string true "工作站"
+// @Success 200 {object} response.Response{data=[]operatorservice.OperatorInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/available [get]
+func (h *OperatorHandler) GetAvailableOperators(c *gin.Context) {
+	workStation := c.Query("work_station")
+	if workStation == "" {
+		response.Error(c, http.StatusBadRequest, "Work station is required", nil)
+		return
+	}
+
+	operators, err := h.operatorService.GetAvailableOperators(c.Request.Context(), workStation)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get available operators", err)
+		return
+	}
+
+	operatorInfos := make([]operatorservice.OperatorInfo, len(operators))
+	for i, operator := range operators {
+		operatorInfos[i] = h.convertToOperatorInfo(operator)
+	}
+
+	response.Success(c, http.StatusOK, "Available operators retrieved successfully", operatorInfos)
+}
+
+// GetOperatorsBySkill 根据技能获取操作员
+// @Summary 根据技能获取操作员
+// @Description 根据技能类型和最低等级获取操作员
+// @Tags 查询和过滤
+// @Accept json
+// @Produce json
+// @Param skill_type query string true "技能类型"
+// @Param min_level query string true "最低技能等级"
+// @Success 200 {object} response.Response{data=[]operatorservice.OperatorInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/by-skill [get]
+func (h *OperatorHandler) GetOperatorsBySkill(c *gin.Context) {
+	skillType := c.Query("skill_type")
+	minLevelStr := c.Query("min_level")
+
+	if skillType == "" || minLevelStr == "" {
+		response.Error(c, http.StatusBadRequest, "Skill type and min level are required", nil)
+		return
+	}
+
+	var minLevel operatorentity.OperatorSkillLevel
+	switch minLevelStr {
+	case "beginner":
+		minLevel = operatorentity.SkillLevelBeginner
+	case "intermediate":
+		minLevel = operatorentity.SkillLevelIntermediate
+	case "advanced":
+		minLevel = operatorentity.SkillLevelAdvanced
+	case "expert":
+		minLevel = operatorentity.SkillLevelExpert
+	default:
+		response.Error(c, http.StatusBadRequest, "Invalid skill level", nil)
+		return
+	}
+
+	operators, err := h.operatorService.GetOperatorsBySkill(c.Request.Context(), skillType, minLevel)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get operators by skill", err)
+		return
+	}
+
+	operatorInfos := make([]operatorservice.OperatorInfo, len(operators))
+	for i, operator := range operators {
+		operatorInfos[i] = h.convertToOperatorInfo(operator)
+	}
+
+	response.Success(c, http.StatusOK, "Operators retrieved successfully", operatorInfos)
+}
+
+// GetOperatorStatistics 获取操作员统计
+// @Summary 获取操作员统计
+// @Description 获取操作员统计数据
+// @Tags 统计
+// @Accept json
+// @Produce json
+// @Param department query string false "部门过滤"
+// @Param work_station query string false "工作站过滤"
+// @Success 200 {object} response.Response{data=operatorservice.OperatorStatistics}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/operators/statistics [get]
+func (h *OperatorHandler) GetOperatorStatistics(c *gin.Context) {
+	filter := operatorservice.OperatorFilter{}
+
+	if department := c.Query("department"); department != "" {
+		filter.Department = &department
+	}
+	if workStation := c.Query("work_station"); workStation != "" {
+		filter.WorkStation = &workStation
+	}
+
+	statistics, err := h.operatorService.GetOperatorStatistics(c.Request.Context(), filter)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get operator statistics", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Operator statistics retrieved successfully", statistics)
+}
+
+// 工作负载均衡器相关处理器
+
+// CreateWorkloadBalancer 创建工作负载均衡器
+// @Summary 创建工作负载均衡器
+// @Description 创建新的工作负载均衡器
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param request body operatorservice.CreateWorkloadBalancerRequest true "创建工作负载均衡器请求"
+// @Success 201 {object} response.Response{data=operatorservice.WorkloadBalancerInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers [post]
+func (h *OperatorHandler) CreateWorkloadBalancer(c *gin.Context) {
+	var req operatorservice.CreateWorkloadBalancerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	balancer, err := h.workloadBalancerService.CreateWorkloadBalancer(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to create workload balancer", err)
+		return
+	}
+
+	balancerInfo := h.convertToWorkloadBalancerInfo(balancer)
+	response.Success(c, http.StatusCreated, "Workload balancer created successfully", balancerInfo)
+}
+
+// GetWorkloadBalancer 获取工作负载均衡器
+// @Summary 获取工作负载均衡器
+// @Description 根据ID获取工作负载均衡器
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param id path string true "均衡器ID"
+// @Success 200 {object} response.Response{data=operatorservice.WorkloadBalancerInfo}
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/{id} [get]
+func (h *OperatorHandler) GetWorkloadBalancer(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Balancer ID is required", nil)
+		return
+	}
+
+	balancer, err := h.workloadBalancerService.GetWorkloadBalancer(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusNotFound, "Workload balancer not found", err)
+		return
+	}
+
+	balancerInfo := h.convertToWorkloadBalancerInfo(balancer)
+	response.Success(c, http.StatusOK, "Workload balancer retrieved successfully", balancerInfo)
+}
+
+// UpdateWorkloadBalancer 更新工作负载均衡器
+// @Summary 更新工作负载均衡器
+// @Description 更新工作负载均衡器配置
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param id path string true "均衡器ID"
+// @Param request body operatorservice.UpdateWorkloadBalancerRequest true "更新工作负载均衡器请求"
+// @Success 200 {object} response.Response{data=operatorservice.WorkloadBalancerInfo}
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/{id} [put]
+func (h *OperatorHandler) UpdateWorkloadBalancer(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Balancer ID is required", nil)
+		return
+	}
+
+	var req operatorservice.UpdateWorkloadBalancerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	balancer, err := h.workloadBalancerService.UpdateWorkloadBalancer(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update workload balancer", err)
+		return
+	}
+
+	balancerInfo := h.convertToWorkloadBalancerInfo(balancer)
+	response.Success(c, http.StatusOK, "Workload balancer updated successfully", balancerInfo)
+}
+
+// DeleteWorkloadBalancer 删除工作负载均衡器
+// @Summary 删除工作负载均衡器
+// @Description 删除指定的工作负载均衡器
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param id path string true "均衡器ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/{id} [delete]
+func (h *OperatorHandler) DeleteWorkloadBalancer(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Balancer ID is required", nil)
+		return
+	}
+
+	err := h.workloadBalancerService.DeleteWorkloadBalancer(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to delete workload balancer", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workload balancer deleted successfully", nil)
+}
+
+// ListWorkloadBalancers 列出工作负载均衡器
+// @Summary 列出工作负载均衡器
+// @Description 获取工作负载均衡器列表，支持分页和过滤
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param page query int false "页码" default(1)
+// @Param limit query int false "每页数量" default(20)
+// @Param strategy query string false "策略过滤"
+// @Success 200 {object} response.PageResponse{data=[]operatorservice.WorkloadBalancerInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers [get]
+func (h *OperatorHandler) ListWorkloadBalancers(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	offset := (page - 1) * limit
+
+	filter := operatorservice.WorkloadBalancerFilter{
+		SortBy:    c.DefaultQuery("sort_by", "created_at"),
+		SortOrder: c.DefaultQuery("sort_order", "desc"),
+	}
+
+	if strategy := c.Query("strategy"); strategy != "" {
+		filter.Strategy = (*operatorentity.BalancingStrategy)(&strategy)
+	}
+
+	balancers, total, err := h.workloadBalancerService.ListWorkloadBalancers(c.Request.Context(), filter, offset, limit)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to list workload balancers", err)
+		return
+	}
+
+	balancerInfos := make([]operatorservice.WorkloadBalancerInfo, len(balancers))
+	for i, balancer := range balancers {
+		balancerInfos[i] = h.convertToWorkloadBalancerInfo(balancer)
+	}
+
+	response.PageSuccess(c, http.StatusOK, "Workload balancers retrieved successfully", balancerInfos, total, page, limit)
+}
+
+// AssignWorkflowAutomatically 自动分配工作流
+// @Summary 自动分配工作流
+// @Description 使用工作负载均衡器自动分配工作流
+// @Tags 自动分配
+// @Accept json
+// @Produce json
+// @Param request body operatorservice.WorkflowAssignmentRequest true "工作流分配请求"
+// @Success 200 {object} response.Response{data=operatorservice.AssignmentResult}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/assign [post]
+func (h *OperatorHandler) AssignWorkflowAutomatically(c *gin.Context) {
+	var req operatorservice.WorkflowAssignmentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	result, err := h.workloadBalancerService.AssignWorkflowAutomatically(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to assign workflow automatically", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflow assigned automatically", result)
+}
+
+// CompleteAssignment 完成分配
+// @Summary 完成分配
+// @Description 完成工作流分配
+// @Tags 自动分配
+// @Accept json
+// @Produce json
+// @Param workflowId path string true "工作流ID"
+// @Param success query bool true "是否成功"
+// @Param actual_time query int true "实际时间"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/assignments/{workflowId}/complete [post]
+func (h *OperatorHandler) CompleteAssignment(c *gin.Context) {
+	workflowID := c.Param("workflowId")
+	if workflowID == "" {
+		response.Error(c, http.StatusBadRequest, "Workflow ID is required", nil)
+		return
+	}
+
+	success, _ := strconv.ParseBool(c.Query("success"))
+	actualTime, _ := strconv.Atoi(c.Query("actual_time"))
+
+	err := h.workloadBalancerService.CompleteAssignment(c.Request.Context(), workflowID, success, actualTime)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to complete assignment", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Assignment completed successfully", nil)
+}
+
+// RebalanceWorkloads 重新均衡工作负载
+// @Summary 重新均衡工作负载
+// @Description 触发工作负载重新均衡
+// @Tags 工作负载均衡
+// @Accept json
+// @Produce json
+// @Param id path string true "均衡器ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/{id}/rebalance [post]
+func (h *OperatorHandler) RebalanceWorkloads(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Balancer ID is required", nil)
+		return
+	}
+
+	err := h.workloadBalancerService.RebalanceWorkloads(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to rebalance workloads", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workloads rebalanced successfully", nil)
+}
+
+// GetWorkloadStatistics 获取工作负载统计
+// @Summary 获取工作负载统计
+// @Description 获取工作负载统计数据
+// @Tags 统计
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=operatorservice.WorkloadStatistics}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/workload-balancers/statistics [get]
+func (h *OperatorHandler) GetWorkloadStatistics(c *gin.Context) {
+	filter := operatorservice.WorkloadBalancerFilter{}
+
+	statistics, err := h.workloadBalancerService.GetWorkloadStatistics(c.Request.Context(), filter)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get workload statistics", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workload statistics retrieved successfully", statistics)
+}
+
+// 辅助转换方法
+
+// convertToOperatorInfo 转换为操作员信息
+func (h *OperatorHandler) convertToOperatorInfo(operator *operatorentity.Operator) operatorservice.OperatorInfo {
+	operatorInfo := operatorservice.OperatorInfo{
+		ID:                 operator.ID,
+		EmployeeID:         operator.EmployeeID,
+		Name:               operator.Name,
+		Email:              operator.Email,
+		Phone:              operator.Phone,
+		Department:         operator.Department,
+		Position:           operator.Position,
+		Status:             operator.Status,
+		WorkStations:       operator.WorkStations,
+		PreferredShift:     operator.PreferredShift,
+		CurrentWorkload:    operator.CurrentWorkload,
+		MaxWorkload:        operator.MaxWorkload,
+		WorkloadPercentage: operator.GetWorkloadPercentage(),
+		EfficiencyScore:    operator.GetEfficiencyScore(),
+		CurrentWorkflow:    operator.CurrentWorkflow,
+		LastActivity:       operator.LastActivity,
+		CreatedAt:          operator.CreatedAt,
+	}
+
+	if operator.CurrentShift != nil {
+		duration := 0
+		if operator.CurrentShift.EndTime != nil {
+			duration = int(operator.CurrentShift.EndTime.Sub(operator.CurrentShift.StartTime).Minutes())
+		}
+
+		operatorInfo.CurrentShift = &operatorservice.ShiftInfo{
+			ID:          operator.CurrentShift.ID,
+			ShiftType:   operator.CurrentShift.ShiftType,
+			StartTime:   operator.CurrentShift.StartTime,
+			EndTime:     operator.CurrentShift.EndTime,
+			WorkStation: operator.CurrentShift.WorkStation,
+			Duration:    duration,
+			BreakTimes:  operator.CurrentShift.BreakTimes,
+		}
+	}
+
+	return operatorInfo
+}
+
+// convertToOperatorDetail 转换为操作员详细信息
+func (h *OperatorHandler) convertToOperatorDetail(operator *operatorentity.Operator) operatorservice.OperatorDetail {
+	operatorInfo := h.convertToOperatorInfo(operator)
+
+	return operatorservice.OperatorDetail{
+		OperatorInfo:   operatorInfo,
+		Skills:         operator.Skills,
+		Certifications: operator.Certifications,
+		Performance:    operator.Performance,
+		Metadata:       operator.Metadata,
+	}
+}
+
+// convertToWorkloadBalancerInfo 转换为工作负载均衡器信息
+func (h *OperatorHandler) convertToWorkloadBalancerInfo(balancer *operatorentity.WorkloadBalancer) operatorservice.WorkloadBalancerInfo {
+	return operatorservice.WorkloadBalancerInfo{
+		ID:                balancer.ID,
+		Name:              balancer.Name,
+		Strategy:          balancer.Strategy,
+		Configuration:     balancer.Configuration,
+		Statistics:        balancer.Statistics,
+		ActiveAssignments: balancer.GetActiveAssignmentCount(),
+		CreatedAt:         balancer.CreatedAt,
+		UpdatedAt:         balancer.UpdatedAt,
+	}
+}

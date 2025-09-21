@@ -1,0 +1,1335 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	orderentity "go-backend/internal/domain/order/entity"
+	orderservice "go-backend/internal/domain/order/service"
+	"go-backend/internal/shared/types"
+	"go-backend/pkg/response"
+)
+
+// OrderHandler 订单处理器
+type OrderHandler struct {
+	orderService orderservice.OrderService
+	logger       types.Logger
+}
+
+// NewOrderHandler 创建订单处理器
+func NewOrderHandler(orderService orderservice.OrderService, logger types.Logger) *OrderHandler {
+	return &OrderHandler{
+		orderService: orderService,
+		logger:       logger,
+	}
+}
+
+// RegisterRoutes 注册路由
+func (h *OrderHandler) RegisterRoutes(router types.RouteGroup) {
+	orderGroup := router.Group("/orders")
+	{
+		// 基础操作
+		orderGroup.POST("", h.CreateOrder)
+		orderGroup.GET("/:id", h.GetOrder)
+		orderGroup.PUT("/:id", h.UpdateOrder)
+		orderGroup.DELETE("/:id", h.DeleteOrder)
+		orderGroup.GET("", h.ListOrders)
+
+		// 状态管理
+		orderGroup.PUT("/:id/status", h.ChangeOrderStatus)
+		orderGroup.POST("/:id/cancel", h.CancelOrder)
+		orderGroup.POST("/:id/hold", h.HoldOrder)
+		orderGroup.POST("/:id/release", h.ReleaseOrder)
+
+		// 库存和分配
+		orderGroup.POST("/:id/allocate", h.AllocateInventory)
+		orderGroup.DELETE("/:id/allocate", h.DeallocateInventory)
+		orderGroup.GET("/:id/availability", h.CheckInventoryAvailability)
+
+		// 工作流管理
+		orderGroup.POST("/:id/workflows", h.CreateWorkflows)
+		orderGroup.GET("/:id/workflows", h.GetOrderWorkflows)
+		orderGroup.POST("/:id/workflows/:workflowId/complete", h.CompleteWorkflow)
+
+		// 执行操作
+		orderGroup.POST("/:id/pick", h.PickOrderItem)
+		orderGroup.POST("/:id/pack", h.PackOrder)
+		orderGroup.POST("/:id/ship", h.ShipOrder)
+
+		// 进度和里程碑
+		orderGroup.PUT("/:id/progress", h.UpdateProgress)
+		orderGroup.POST("/:id/milestones", h.AddMilestone)
+		orderGroup.PUT("/:id/milestones/:milestoneId", h.UpdateMilestone)
+
+		// 质量控制
+		orderGroup.POST("/:id/quality-checks", h.PerformQualityCheck)
+		orderGroup.GET("/:id/quality-checks", h.GetQualityChecks)
+
+		// 查询和搜索
+		orderGroup.GET("/search", h.SearchOrders)
+		orderGroup.GET("/customer/:customerId", h.GetOrdersByCustomer)
+		orderGroup.GET("/active", h.GetActiveOrders)
+		orderGroup.GET("/overdue", h.GetOverdueOrders)
+
+		// 统计和报告
+		orderGroup.GET("/statistics", h.GetOrderStatistics)
+		orderGroup.GET("/performance", h.GetOrderPerformance)
+		orderGroup.GET("/customer/:customerId/statistics", h.GetCustomerStatistics)
+
+		// 批量操作
+		orderGroup.POST("/batch/status", h.BatchUpdateStatus)
+		orderGroup.POST("/batch/allocate", h.BatchAllocateInventory)
+		orderGroup.POST("/batch/workflows", h.BatchCreateWorkflows)
+
+		// 导入导出
+		orderGroup.GET("/export", h.ExportOrders)
+		orderGroup.POST("/import", h.ImportOrders)
+	}
+}
+
+// CreateOrder 创建订单
+// @Summary 创建订单
+// @Description 创建新的订单
+// @Tags 订单管理
+// @Accept json
+// @Produce json
+// @Param request body orderservice.CreateOrderRequest true "创建订单请求"
+// @Success 201 {object} response.Response{data=orderservice.OrderDetail}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders [post]
+func (h *OrderHandler) CreateOrder(c *gin.Context) {
+	var req orderservice.CreateOrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	order, err := h.orderService.CreateOrder(c.Request.Context(), &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to create order", err)
+		return
+	}
+
+	orderDetail := h.convertToOrderDetail(order)
+	response.Success(c, http.StatusCreated, "Order created successfully", orderDetail)
+}
+
+// GetOrder 获取订单
+// @Summary 获取订单
+// @Description 根据ID获取订单详细信息
+// @Tags 订单管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Success 200 {object} response.Response{data=orderservice.OrderDetail}
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id} [get]
+func (h *OrderHandler) GetOrder(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	order, err := h.orderService.GetOrder(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusNotFound, "Order not found", err)
+		return
+	}
+
+	orderDetail := h.convertToOrderDetail(order)
+	response.Success(c, http.StatusOK, "Order retrieved successfully", orderDetail)
+}
+
+// UpdateOrder 更新订单
+// @Summary 更新订单
+// @Description 更新订单信息
+// @Tags 订单管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.UpdateOrderRequest true "更新订单请求"
+// @Success 200 {object} response.Response{data=orderservice.OrderDetail}
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id} [put]
+func (h *OrderHandler) UpdateOrder(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.UpdateOrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	order, err := h.orderService.UpdateOrder(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update order", err)
+		return
+	}
+
+	orderDetail := h.convertToOrderDetail(order)
+	response.Success(c, http.StatusOK, "Order updated successfully", orderDetail)
+}
+
+// DeleteOrder 删除订单
+// @Summary 删除订单
+// @Description 删除指定的订单
+// @Tags 订单管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id} [delete]
+func (h *OrderHandler) DeleteOrder(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	err := h.orderService.DeleteOrder(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to delete order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order deleted successfully", nil)
+}
+
+// ListOrders 列出订单
+// @Summary 列出订单
+// @Description 获取订单列表，支持分页和过滤
+// @Tags 订单管理
+// @Accept json
+// @Produce json
+// @Param page query int false "页码" default(1)
+// @Param limit query int false "每页数量" default(20)
+// @Param status query string false "状态过滤"
+// @Param type query string false "类型过滤"
+// @Param priority query string false "优先级过滤"
+// @Param customer_id query string false "客户ID过滤"
+// @Param order_number query string false "订单号过滤"
+// @Success 200 {object} response.PageResponse{data=[]orderservice.OrderInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders [get]
+func (h *OrderHandler) ListOrders(c *gin.Context) {
+	// 解析分页参数
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	offset := (page - 1) * limit
+
+	// 构建过滤器
+	filter := h.buildOrderFilter(c)
+
+	orders, total, err := h.orderService.ListOrders(c.Request.Context(), filter, offset, limit)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to list orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.PageSuccess(c, http.StatusOK, "Orders retrieved successfully", orderInfos, total, page, limit)
+}
+
+// ChangeOrderStatus 更改订单状态
+// @Summary 更改订单状态
+// @Description 更改订单状态
+// @Tags 订单状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.ChangeOrderStatusRequest true "更改状态请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/status [put]
+func (h *OrderHandler) ChangeOrderStatus(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.ChangeOrderStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.ChangeOrderStatus(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to change order status", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order status changed successfully", nil)
+}
+
+// CancelOrder 取消订单
+// @Summary 取消订单
+// @Description 取消指定的订单
+// @Tags 订单状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param reason query string true "取消原因"
+// @Param cancelled_by query string true "取消人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/cancel [post]
+func (h *OrderHandler) CancelOrder(c *gin.Context) {
+	id := c.Param("id")
+	reason := c.Query("reason")
+	cancelledBy := c.Query("cancelled_by")
+
+	if id == "" || reason == "" || cancelledBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID, reason and cancelled_by are required", nil)
+		return
+	}
+
+	err := h.orderService.CancelOrder(c.Request.Context(), id, reason, cancelledBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to cancel order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order cancelled successfully", nil)
+}
+
+// HoldOrder 暂停订单
+// @Summary 暂停订单
+// @Description 暂停指定的订单
+// @Tags 订单状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param reason query string true "暂停原因"
+// @Param held_by query string true "暂停人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/hold [post]
+func (h *OrderHandler) HoldOrder(c *gin.Context) {
+	id := c.Param("id")
+	reason := c.Query("reason")
+	heldBy := c.Query("held_by")
+
+	if id == "" || reason == "" || heldBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID, reason and held_by are required", nil)
+		return
+	}
+
+	err := h.orderService.HoldOrder(c.Request.Context(), id, reason, heldBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to hold order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order held successfully", nil)
+}
+
+// ReleaseOrder 释放订单
+// @Summary 释放订单
+// @Description 释放暂停的订单
+// @Tags 订单状态管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param released_by query string true "释放人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/release [post]
+func (h *OrderHandler) ReleaseOrder(c *gin.Context) {
+	id := c.Param("id")
+	releasedBy := c.Query("released_by")
+
+	if id == "" || releasedBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID and released_by are required", nil)
+		return
+	}
+
+	err := h.orderService.ReleaseOrder(c.Request.Context(), id, releasedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to release order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order released successfully", nil)
+}
+
+// AllocateInventory 分配库存
+// @Summary 分配库存
+// @Description 为订单分配库存
+// @Tags 库存分配
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.AllocateInventoryRequest true "分配库存请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/allocate [post]
+func (h *OrderHandler) AllocateInventory(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.AllocateInventoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.AllocateInventory(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to allocate inventory", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Inventory allocated successfully", nil)
+}
+
+// DeallocateInventory 释放库存分配
+// @Summary 释放库存分配
+// @Description 释放订单的库存分配
+// @Tags 库存分配
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param deallocated_by query string true "释放人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/allocate [delete]
+func (h *OrderHandler) DeallocateInventory(c *gin.Context) {
+	id := c.Param("id")
+	deallocatedBy := c.Query("deallocated_by")
+
+	if id == "" || deallocatedBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID and deallocated_by are required", nil)
+		return
+	}
+
+	err := h.orderService.DeallocateInventory(c.Request.Context(), id, deallocatedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to deallocate inventory", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Inventory deallocated successfully", nil)
+}
+
+// CheckInventoryAvailability 检查库存可用性
+// @Summary 检查库存可用性
+// @Description 检查订单物料的库存可用性
+// @Tags 库存分配
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Success 200 {object} response.Response{data=map[string]int}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/availability [get]
+func (h *OrderHandler) CheckInventoryAvailability(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	availability, err := h.orderService.CheckInventoryAvailability(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to check inventory availability", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Inventory availability checked successfully", availability)
+}
+
+// CreateWorkflows 创建工作流
+// @Summary 创建工作流
+// @Description 为订单创建工作流
+// @Tags 工作流管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.CreateWorkflowsRequest true "创建工作流请求"
+// @Success 200 {object} response.Response{data=[]string}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/workflows [post]
+func (h *OrderHandler) CreateWorkflows(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.CreateWorkflowsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	workflowIDs, err := h.orderService.CreateWorkflows(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to create workflows", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflows created successfully", workflowIDs)
+}
+
+// GetOrderWorkflows 获取订单工作流
+// @Summary 获取订单工作流
+// @Description 获取订单的工作流列表
+// @Tags 工作流管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Success 200 {object} response.Response{data=[]string}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/workflows [get]
+func (h *OrderHandler) GetOrderWorkflows(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	workflowIDs, err := h.orderService.GetOrderWorkflows(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get order workflows", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order workflows retrieved successfully", workflowIDs)
+}
+
+// CompleteWorkflow 完成工作流
+// @Summary 完成工作流
+// @Description 完成订单的工作流
+// @Tags 工作流管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param workflowId path string true "工作流ID"
+// @Param completed_by query string true "完成人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/workflows/{workflowId}/complete [post]
+func (h *OrderHandler) CompleteWorkflow(c *gin.Context) {
+	id := c.Param("id")
+	workflowID := c.Param("workflowId")
+	completedBy := c.Query("completed_by")
+
+	if id == "" || workflowID == "" || completedBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID, workflow ID and completed_by are required", nil)
+		return
+	}
+
+	err := h.orderService.CompleteWorkflow(c.Request.Context(), id, workflowID, completedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to complete workflow", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflow completed successfully", nil)
+}
+
+// PickOrderItem 拣货订单项目
+// @Summary 拣货订单项目
+// @Description 对订单项目进行拣货操作
+// @Tags 订单执行
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.OrderPickRequest true "拣货请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/pick [post]
+func (h *OrderHandler) PickOrderItem(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.OrderPickRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.PickOrderItem(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to pick order item", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order item picked successfully", nil)
+}
+
+// PackOrder 包装订单
+// @Summary 包装订单
+// @Description 对订单进行包装操作
+// @Tags 订单执行
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.OrderPackRequest true "包装请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/pack [post]
+func (h *OrderHandler) PackOrder(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.OrderPackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.PackOrder(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to pack order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order packed successfully", nil)
+}
+
+// ShipOrder 发货订单
+// @Summary 发货订单
+// @Description 对订单进行发货操作
+// @Tags 订单执行
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.OrderShipRequest true "发货请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/ship [post]
+func (h *OrderHandler) ShipOrder(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.OrderShipRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.ShipOrder(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to ship order", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order shipped successfully", nil)
+}
+
+// UpdateProgress 更新进度
+// @Summary 更新订单进度
+// @Description 更新订单的执行进度
+// @Tags 进度管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.UpdateProgressRequest true "更新进度请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/progress [put]
+func (h *OrderHandler) UpdateProgress(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.UpdateProgressRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.UpdateProgress(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update progress", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Progress updated successfully", nil)
+}
+
+// AddMilestone 添加里程碑
+// @Summary 添加里程碑
+// @Description 为订单添加里程碑
+// @Tags 里程碑管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.AddMilestoneRequest true "添加里程碑请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/milestones [post]
+func (h *OrderHandler) AddMilestone(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.AddMilestoneRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.AddMilestone(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to add milestone", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Milestone added successfully", nil)
+}
+
+// UpdateMilestone 更新里程碑
+// @Summary 更新里程碑
+// @Description 更新订单的里程碑信息
+// @Tags 里程碑管理
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param milestoneId path string true "里程碑ID"
+// @Param request body orderservice.UpdateMilestoneRequest true "更新里程碑请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/milestones/{milestoneId} [put]
+func (h *OrderHandler) UpdateMilestone(c *gin.Context) {
+	id := c.Param("id")
+	milestoneID := c.Param("milestoneId")
+
+	if id == "" || milestoneID == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID and milestone ID are required", nil)
+		return
+	}
+
+	var req orderservice.UpdateMilestoneRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.UpdateMilestone(c.Request.Context(), id, milestoneID, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to update milestone", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Milestone updated successfully", nil)
+}
+
+// PerformQualityCheck 执行质量检查
+// @Summary 执行质量检查
+// @Description 对订单执行质量检查
+// @Tags 质量控制
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Param request body orderservice.QualityCheckRequest true "质量检查请求"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/quality-checks [post]
+func (h *OrderHandler) PerformQualityCheck(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	var req orderservice.QualityCheckRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid request", err)
+		return
+	}
+
+	err := h.orderService.PerformQualityCheck(c.Request.Context(), id, &req)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to perform quality check", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Quality check performed successfully", nil)
+}
+
+// GetQualityChecks 获取质量检查
+// @Summary 获取质量检查
+// @Description 获取订单的质量检查记录
+// @Tags 质量控制
+// @Accept json
+// @Produce json
+// @Param id path string true "订单ID"
+// @Success 200 {object} response.Response{data=[]entity.QualityCheck}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/{id}/quality-checks [get]
+func (h *OrderHandler) GetQualityChecks(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Error(c, http.StatusBadRequest, "Order ID is required", nil)
+		return
+	}
+
+	qualityChecks, err := h.orderService.GetQualityChecks(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get quality checks", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Quality checks retrieved successfully", qualityChecks)
+}
+
+// SearchOrders 搜索订单
+// @Summary 搜索订单
+// @Description 根据关键词搜索订单
+// @Tags 查询搜索
+// @Accept json
+// @Produce json
+// @Param keyword query string true "搜索关键词"
+// @Param limit query int false "结果数量限制" default(10)
+// @Success 200 {object} response.Response{data=[]orderservice.OrderInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/search [get]
+func (h *OrderHandler) SearchOrders(c *gin.Context) {
+	keyword := c.Query("keyword")
+	if keyword == "" {
+		response.Error(c, http.StatusBadRequest, "Search keyword is required", nil)
+		return
+	}
+
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
+
+	orders, err := h.orderService.SearchOrders(c.Request.Context(), keyword, limit)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to search orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.Success(c, http.StatusOK, "Orders searched successfully", orderInfos)
+}
+
+// GetOrdersByCustomer 获取客户订单
+// @Summary 获取客户订单
+// @Description 获取指定客户的订单列表
+// @Tags 查询搜索
+// @Accept json
+// @Produce json
+// @Param customerId path string true "客户ID"
+// @Success 200 {object} response.Response{data=[]orderservice.OrderInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/customer/{customerId} [get]
+func (h *OrderHandler) GetOrdersByCustomer(c *gin.Context) {
+	customerID := c.Param("customerId")
+	if customerID == "" {
+		response.Error(c, http.StatusBadRequest, "Customer ID is required", nil)
+		return
+	}
+
+	orders, err := h.orderService.GetOrdersByCustomer(c.Request.Context(), customerID)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get customer orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.Success(c, http.StatusOK, "Customer orders retrieved successfully", orderInfos)
+}
+
+// GetActiveOrders 获取活跃订单
+// @Summary 获取活跃订单
+// @Description 获取所有活跃状态的订单
+// @Tags 查询搜索
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=[]orderservice.OrderInfo}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/active [get]
+func (h *OrderHandler) GetActiveOrders(c *gin.Context) {
+	orders, err := h.orderService.GetActiveOrders(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get active orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.Success(c, http.StatusOK, "Active orders retrieved successfully", orderInfos)
+}
+
+// GetOverdueOrders 获取超期订单
+// @Summary 获取超期订单
+// @Description 获取所有超期的订单
+// @Tags 查询搜索
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=[]orderservice.OrderInfo}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/overdue [get]
+func (h *OrderHandler) GetOverdueOrders(c *gin.Context) {
+	orders, err := h.orderService.GetOverdueOrders(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get overdue orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.Success(c, http.StatusOK, "Overdue orders retrieved successfully", orderInfos)
+}
+
+// GetOrderStatistics 获取订单统计
+// @Summary 获取订单统计
+// @Description 获取订单统计数据
+// @Tags 统计报告
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=orderservice.OrderStatistics}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/statistics [get]
+func (h *OrderHandler) GetOrderStatistics(c *gin.Context) {
+	filter := h.buildOrderFilter(c)
+
+	statistics, err := h.orderService.GetOrderStatistics(c.Request.Context(), filter)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get order statistics", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order statistics retrieved successfully", statistics)
+}
+
+// GetOrderPerformance 获取订单绩效
+// @Summary 获取订单绩效
+// @Description 获取指定订单的绩效数据
+// @Tags 统计报告
+// @Accept json
+// @Produce json
+// @Param order_ids query string true "订单ID列表（逗号分隔）"
+// @Success 200 {object} response.Response{data=[]orderservice.OrderPerformance}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/performance [get]
+func (h *OrderHandler) GetOrderPerformance(c *gin.Context) {
+	orderIDsStr := c.Query("order_ids")
+	if orderIDsStr == "" {
+		response.Error(c, http.StatusBadRequest, "Order IDs are required", nil)
+		return
+	}
+
+	orderIDs := strings.Split(orderIDsStr, ",")
+
+	performance, err := h.orderService.GetOrderPerformance(c.Request.Context(), orderIDs)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get order performance", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Order performance retrieved successfully", performance)
+}
+
+// GetCustomerStatistics 获取客户统计
+// @Summary 获取客户统计
+// @Description 获取客户的订单统计数据
+// @Tags 统计报告
+// @Accept json
+// @Produce json
+// @Param customerId path string true "客户ID"
+// @Param days query int false "统计天数" default(30)
+// @Success 200 {object} response.Response{data=orderservice.CustomerStatistics}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/customer/{customerId}/statistics [get]
+func (h *OrderHandler) GetCustomerStatistics(c *gin.Context) {
+	customerID := c.Param("customerId")
+	if customerID == "" {
+		response.Error(c, http.StatusBadRequest, "Customer ID is required", nil)
+		return
+	}
+
+	days, _ := strconv.Atoi(c.DefaultQuery("days", "30"))
+
+	statistics, err := h.orderService.GetCustomerStatistics(c.Request.Context(), customerID, days)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get customer statistics", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Customer statistics retrieved successfully", statistics)
+}
+
+// BatchUpdateStatus 批量更新状态
+// @Summary 批量更新订单状态
+// @Description 批量更新多个订单的状态
+// @Tags 批量操作
+// @Accept json
+// @Produce json
+// @Param order_ids query string true "订单ID列表（逗号分隔）"
+// @Param status query string true "新状态"
+// @Param reason query string true "更新原因"
+// @Param updated_by query string true "更新人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/batch/status [post]
+func (h *OrderHandler) BatchUpdateStatus(c *gin.Context) {
+	orderIDsStr := c.Query("order_ids")
+	statusStr := c.Query("status")
+	reason := c.Query("reason")
+	updatedBy := c.Query("updated_by")
+
+	if orderIDsStr == "" || statusStr == "" || reason == "" || updatedBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order IDs, status, reason and updated_by are required", nil)
+		return
+	}
+
+	orderIDs := strings.Split(orderIDsStr, ",")
+	status := orderentity.OrderStatus(statusStr)
+
+	err := h.orderService.BatchUpdateStatus(c.Request.Context(), orderIDs, status, reason, updatedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to batch update status", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Orders status updated successfully", nil)
+}
+
+// BatchAllocateInventory 批量分配库存
+// @Summary 批量分配库存
+// @Description 批量为多个订单分配库存
+// @Tags 批量操作
+// @Accept json
+// @Produce json
+// @Param order_ids query string true "订单ID列表（逗号分隔）"
+// @Param strategy query string true "分配策略"
+// @Param allocated_by query string true "分配人"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/batch/allocate [post]
+func (h *OrderHandler) BatchAllocateInventory(c *gin.Context) {
+	orderIDsStr := c.Query("order_ids")
+	strategy := c.Query("strategy")
+	allocatedBy := c.Query("allocated_by")
+
+	if orderIDsStr == "" || strategy == "" || allocatedBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order IDs, strategy and allocated_by are required", nil)
+		return
+	}
+
+	orderIDs := strings.Split(orderIDsStr, ",")
+
+	err := h.orderService.BatchAllocateInventory(c.Request.Context(), orderIDs, strategy, allocatedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to batch allocate inventory", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Inventory allocated successfully", nil)
+}
+
+// BatchCreateWorkflows 批量创建工作流
+// @Summary 批量创建工作流
+// @Description 批量为多个订单创建工作流
+// @Tags 批量操作
+// @Accept json
+// @Produce json
+// @Param order_ids query string true "订单ID列表（逗号分隔）"
+// @Param workflow_type query string true "工作流类型"
+// @Param created_by query string true "创建人"
+// @Success 200 {object} response.Response{data=map[string][]string}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/batch/workflows [post]
+func (h *OrderHandler) BatchCreateWorkflows(c *gin.Context) {
+	orderIDsStr := c.Query("order_ids")
+	workflowType := c.Query("workflow_type")
+	createdBy := c.Query("created_by")
+
+	if orderIDsStr == "" || workflowType == "" || createdBy == "" {
+		response.Error(c, http.StatusBadRequest, "Order IDs, workflow_type and created_by are required", nil)
+		return
+	}
+
+	orderIDs := strings.Split(orderIDsStr, ",")
+
+	result, err := h.orderService.BatchCreateWorkflows(c.Request.Context(), orderIDs, workflowType, createdBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to batch create workflows", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Workflows created successfully", result)
+}
+
+// ExportOrders 导出订单
+// @Summary 导出订单
+// @Description 导出订单数据
+// @Tags 导入导出
+// @Accept json
+// @Produce json
+// @Param format query string false "导出格式" default(excel)
+// @Success 200 {object} response.Response{data=[]byte}
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/export [get]
+func (h *OrderHandler) ExportOrders(c *gin.Context) {
+	format := c.DefaultQuery("format", "excel")
+	filter := h.buildOrderFilter(c)
+
+	data, err := h.orderService.ExportOrders(c.Request.Context(), filter, format)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to export orders", err)
+		return
+	}
+
+	response.Success(c, http.StatusOK, "Orders exported successfully", data)
+}
+
+// ImportOrders 导入订单
+// @Summary 导入订单
+// @Description 导入订单数据
+// @Tags 导入导出
+// @Accept json
+// @Produce json
+// @Param format query string false "导入格式" default(excel)
+// @Param imported_by query string true "导入人"
+// @Success 200 {object} response.Response{data=[]orderservice.OrderInfo}
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/orders/import [post]
+func (h *OrderHandler) ImportOrders(c *gin.Context) {
+	format := c.DefaultQuery("format", "excel")
+	importedBy := c.Query("imported_by")
+
+	if importedBy == "" {
+		response.Error(c, http.StatusBadRequest, "imported_by is required", nil)
+		return
+	}
+
+	// 读取上传的文件
+	file, _, err := c.Request.FormFile("file")
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Failed to read uploaded file", err)
+		return
+	}
+	defer file.Close()
+
+	// 读取文件内容
+	data := make([]byte, 0)
+	buffer := make([]byte, 1024)
+	for {
+		n, err := file.Read(buffer)
+		if n > 0 {
+			data = append(data, buffer[:n]...)
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	orders, err := h.orderService.ImportOrders(c.Request.Context(), data, format, importedBy)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to import orders", err)
+		return
+	}
+
+	orderInfos := make([]orderservice.OrderInfo, len(orders))
+	for i, order := range orders {
+		orderInfos[i] = h.convertToOrderInfo(order)
+	}
+
+	response.Success(c, http.StatusOK, "Orders imported successfully", orderInfos)
+}
+
+// 辅助方法
+
+// buildOrderFilter 构建订单过滤器
+func (h *OrderHandler) buildOrderFilter(c *gin.Context) orderservice.OrderFilter {
+	filter := orderservice.OrderFilter{
+		SortBy:    c.DefaultQuery("sort_by", "created_at"),
+		SortOrder: c.DefaultQuery("sort_order", "desc"),
+	}
+
+	if status := c.Query("status"); status != "" {
+		orderStatus := orderentity.OrderStatus(status)
+		filter.Status = &orderStatus
+	}
+	if orderType := c.Query("type"); orderType != "" {
+		oType := orderentity.OrderType(orderType)
+		filter.Type = &oType
+	}
+	if priority := c.Query("priority"); priority != "" {
+		oPriority := orderentity.OrderPriority(priority)
+		filter.Priority = &oPriority
+	}
+	if customerID := c.Query("customer_id"); customerID != "" {
+		filter.CustomerID = &customerID
+	}
+	if customerName := c.Query("customer_name"); customerName != "" {
+		filter.CustomerName = &customerName
+	}
+	if orderNumber := c.Query("order_number"); orderNumber != "" {
+		filter.OrderNumber = &orderNumber
+	}
+	if externalOrderID := c.Query("external_order_id"); externalOrderID != "" {
+		filter.ExternalOrderID = &externalOrderID
+	}
+	if waveID := c.Query("wave_id"); waveID != "" {
+		filter.WaveID = &waveID
+	}
+	if searchKeyword := c.Query("search"); searchKeyword != "" {
+		filter.SearchKeyword = searchKeyword
+	}
+
+	return filter
+}
+
+// convertToOrderInfo 转换为订单信息
+func (h *OrderHandler) convertToOrderInfo(order *orderentity.Order) orderservice.OrderInfo {
+	return orderservice.OrderInfo{
+		ID:               order.ID,
+		OrderNumber:      order.OrderNumber,
+		ExternalOrderID:  order.ExternalOrderID,
+		Type:             order.Type,
+		Status:           order.Status,
+		Priority:         order.Priority,
+		CustomerID:       order.CustomerID,
+		CustomerName:     order.CustomerName,
+		TotalQuantity:    order.TotalQuantity,
+		TotalWeight:      order.TotalWeight,
+		TotalVolume:      order.TotalVolume,
+		TotalAmount:      order.Pricing.TotalAmount,
+		Currency:         order.Pricing.Currency,
+		RequestedDate:    order.RequestedDate,
+		PromisedDate:     order.PromisedDate,
+		EstimatedDate:    order.EstimatedDate,
+		CompletionRate:   order.Progress.CompletionRate,
+		CurrentStage:     order.Progress.CurrentStage,
+		ItemCount:        len(order.Items),
+		WorkflowCount:    len(order.Workflows),
+		CreatedAt:        order.CreatedAt,
+		UpdatedAt:        order.UpdatedAt,
+		CreatedBy:        order.CreatedBy,
+	}
+}
+
+// convertToOrderDetail 转换为订单详细信息
+func (h *OrderHandler) convertToOrderDetail(order *orderentity.Order) orderservice.OrderDetail {
+	orderInfo := h.convertToOrderInfo(order)
+
+	// 转换订单项目
+	items := make([]orderservice.OrderItemInfo, len(order.Items))
+	for i, item := range order.Items {
+		items[i] = orderservice.OrderItemInfo{
+			ID:              item.ID,
+			ItemCode:        item.ItemCode,
+			ItemName:        item.ItemName,
+			ItemBarcode:     item.ItemBarcode,
+			ItemDescription: item.ItemDescription,
+			RequestedQty:    item.RequestedQty,
+			AllocatedQty:    item.AllocatedQty,
+			PickedQty:       item.PickedQty,
+			ShippedQty:      item.ShippedQty,
+			BackorderQty:    item.BackorderQty,
+			UnitOfMeasure:   item.UnitOfMeasure,
+			UnitPrice:       item.UnitPrice,
+			TotalPrice:      item.TotalPrice,
+			CompletionRate:  float64(item.PickedQty) / float64(item.RequestedQty) * 100,
+			Status:          "pending", // 简化状态逻辑
+			Notes:           item.Notes,
+		}
+		if item.PickedQty >= item.RequestedQty {
+			items[i].Status = "completed"
+		} else if item.PickedQty > 0 {
+			items[i].Status = "in_progress"
+		}
+	}
+
+	return orderservice.OrderDetail{
+		OrderInfo:       orderInfo,
+		CustomerContact: order.CustomerContact,
+		ShippingAddress: order.ShippingAddress,
+		BillingAddress:  order.BillingAddress,
+		DeliveryMethod:  order.DeliveryMethod,
+		Items:           items,
+		Pricing:         order.Pricing,
+		Progress:        order.Progress,
+		ExecutionPlan:   order.ExecutionPlan,
+		Workflows:       order.Workflows,
+		Timeline:        order.Timeline,
+		Milestones:      order.Milestones,
+		QualityChecks:   order.QualityChecks,
+		Notes:           order.Notes,
+		Instructions:    order.Instructions,
+		Attachments:     order.Attachments,
+		Metadata:        order.Metadata,
+	}
+}

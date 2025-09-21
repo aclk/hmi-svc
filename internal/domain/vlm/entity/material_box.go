@@ -382,7 +382,6 @@ func (ar *AssemblyRequest) PlanAssembly(materialBoxes []MaterialBox, targetTray 
 
 	ar.AssemblySteps = steps
 	ar.EstimatedDuration = len(steps) * 30 // 预计总时间
-	ar.UpdatedAt = time.Now()
 
 	return nil
 }

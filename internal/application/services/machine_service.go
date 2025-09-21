@@ -502,8 +502,8 @@ func (s *MachineApplicationService) withTransaction(ctx context.Context, fn func
 }
 
 // withTransactionResult 在事务中执行操作（有返回值）
-func (s *MachineApplicationService) withTransactionResult[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (T, error) {
-	var result T
+func (s *MachineApplicationService) withTransactionResult(ctx context.Context, fn func(ctx context.Context) (interface{}, error)) (interface{}, error) {
+	var result interface{}
 	err := s.transactionManager.WithTransaction(ctx, func(txCtx context.Context) error {
 		var txErr error
 		result, txErr = fn(txCtx)

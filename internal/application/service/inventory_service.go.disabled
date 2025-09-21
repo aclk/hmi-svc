@@ -1,0 +1,480 @@
+package service
+
+import (
+	"context"
+	"time"
+
+	inventoryentity "go-backend/internal/domain/inventory/entity"
+	inventoryservice "go-backend/internal/domain/inventory/service"
+)
+
+// InventoryService defines the interface for inventory management operations
+type InventoryService interface {
+	// Basic CRUD operations
+	GetInventoryItem(ctx context.Context, id string) (*inventoryentity.InventoryItem, error)
+	ListInventoryItems(ctx context.Context, filter *InventoryFilter) ([]*inventoryentity.InventoryItem, int64, error)
+	CreateInventoryItem(ctx context.Context, req *CreateInventoryItemRequest) (*inventoryentity.InventoryItem, error)
+	UpdateInventoryItem(ctx context.Context, id string, req *UpdateInventoryItemRequest) (*inventoryentity.InventoryItem, error)
+
+	// Inventory operations
+	AllocateInventory(ctx context.Context, req *AllocateInventoryRequest) (*inventoryentity.AllocationResult, error)
+	DeallocateInventory(ctx context.Context, req *DeallocateInventoryRequest) error
+	MoveInventory(ctx context.Context, req *MoveInventoryRequest) (*inventoryentity.InventoryMovement, error)
+	AdjustInventory(ctx context.Context, req *AdjustInventoryRequest) (*inventoryentity.InventoryAdjustment, error)
+
+	// Analytics and reporting
+	GetInventoryMovements(ctx context.Context, itemID string, page, size int) ([]*inventoryentity.InventoryMovement, int64, error)
+	GetLocationInventory(ctx context.Context, locationID string, page, size int) ([]*inventoryentity.InventoryItem, int64, error)
+	GetInventoryStatistics(ctx context.Context) (*inventoryentity.InventoryStatistics, error)
+	GetLowStockItems(ctx context.Context, page, size int) ([]*inventoryentity.InventoryItem, int64, error)
+
+	// Optimization
+	OptimizeInventoryPlacement(ctx context.Context, req *OptimizeInventoryPlacementRequest) (*inventoryentity.PlacementOptimizationResult, error)
+}
+
+// Request/Response types for inventory operations
+
+type InventoryFilter struct {
+	LocationID string
+	Status     string
+	ItemCode   string
+	Page       int
+	Size       int
+}
+
+type CreateInventoryItemRequest struct {
+	ItemCode            string                                    `json:"item_code" binding:"required"`
+	ItemName            string                                    `json:"item_name" binding:"required"`
+	ItemDescription     string                                    `json:"item_description"`
+	Category            string                                    `json:"category"`
+	SKU                 string                                    `json:"sku" binding:"required"`
+	Barcode             string                                    `json:"barcode"`
+	UnitOfMeasure       string                                    `json:"unit_of_measure" binding:"required"`
+	LocationID          string                                    `json:"location_id" binding:"required"`
+	TotalQuantity       int                                       `json:"total_quantity" binding:"min=0"`
+	MinimumStock        int                                       `json:"minimum_stock" binding:"min=0"`
+	MaximumStock        int                                       `json:"maximum_stock" binding:"min=0"`
+	ReorderPoint        int                                       `json:"reorder_point" binding:"min=0"`
+	ReorderQuantity     int                                       `json:"reorder_quantity" binding:"min=0"`
+	UnitCost            float64                                   `json:"unit_cost" binding:"min=0"`
+	ABCCategory         inventoryentity.ABCCategory               `json:"abc_category"`
+	IsHazardous         bool                                      `json:"is_hazardous"`
+	RequiresSerial      bool                                      `json:"requires_serial"`
+	RequiresBatch       bool                                      `json:"requires_batch"`
+	ExpirationRequired  bool                                      `json:"expiration_required"`
+	StorageRequirements *inventoryentity.StorageRequirements      `json:"storage_requirements"`
+	QualityControl      *inventoryentity.QualityControlSettings   `json:"quality_control"`
+	SerialNumbers       []string                                  `json:"serial_numbers"`
+	BatchInfo           *inventoryentity.BatchInfo                `json:"batch_info"`
+}
+
+type UpdateInventoryItemRequest struct {
+	ItemName            *string                                   `json:"item_name"`
+	ItemDescription     *string                                   `json:"item_description"`
+	Category            *string                                   `json:"category"`
+	Barcode             *string                                   `json:"barcode"`
+	MinimumStock        *int                                      `json:"minimum_stock"`
+	MaximumStock        *int                                      `json:"maximum_stock"`
+	ReorderPoint        *int                                      `json:"reorder_point"`
+	ReorderQuantity     *int                                      `json:"reorder_quantity"`
+	UnitCost            *float64                                  `json:"unit_cost"`
+	ABCCategory         *inventoryentity.ABCCategory              `json:"abc_category"`
+	IsHazardous         *bool                                     `json:"is_hazardous"`
+	RequiresSerial      *bool                                     `json:"requires_serial"`
+	RequiresBatch       *bool                                     `json:"requires_batch"`
+	ExpirationRequired  *bool                                     `json:"expiration_required"`
+	StorageRequirements *inventoryentity.StorageRequirements      `json:"storage_requirements"`
+	QualityControl      *inventoryentity.QualityControlSettings   `json:"quality_control"`
+}
+
+type AllocateInventoryRequest struct {
+	OrderID             string                                    `json:"order_id" binding:"required"`
+	RequiredItems       []RequiredInventoryItem                   `json:"required_items" binding:"required,dive"`
+	AllocationStrategy  inventoryentity.AllocationStrategy        `json:"allocation_strategy"`
+	Priority            inventoryentity.AllocationPriority        `json:"priority"`
+	RequiresQualityCheck bool                                     `json:"requires_quality_check"`
+	ExpirationTolerance *time.Duration                           `json:"expiration_tolerance"`
+	LocationPreferences []string                                  `json:"location_preferences"`
+	Notes               string                                    `json:"notes"`
+}
+
+type RequiredInventoryItem struct {
+	ItemCode           string                 `json:"item_code" binding:"required"`
+	RequiredQuantity   int                    `json:"required_quantity" binding:"min=1"`
+	SerialNumbers      []string               `json:"serial_numbers"`
+	BatchNumbers       []string               `json:"batch_numbers"`
+	QualityRequirement string                 `json:"quality_requirement"`
+	LocationPreference string                 `json:"location_preference"`
+	Notes              string                 `json:"notes"`
+}
+
+type DeallocateInventoryRequest struct {
+	AllocationIDs []string `json:"allocation_ids" binding:"required"`
+	Reason        string   `json:"reason" binding:"required"`
+	Notes         string   `json:"notes"`
+}
+
+type MoveInventoryRequest struct {
+	ItemID             string                               `json:"item_id" binding:"required"`
+	FromLocationID     string                              `json:"from_location_id" binding:"required"`
+	ToLocationID       string                              `json:"to_location_id" binding:"required"`
+	Quantity           int                                 `json:"quantity" binding:"min=1"`
+	MovementType       inventoryentity.MovementType        `json:"movement_type"`
+	Reason             string                              `json:"reason" binding:"required"`
+	SerialNumbers      []string                            `json:"serial_numbers"`
+	BatchNumbers       []string                            `json:"batch_numbers"`
+	QualityCheck       bool                                `json:"quality_check"`
+	OperatorID         string                              `json:"operator_id"`
+	Notes              string                              `json:"notes"`
+}
+
+type AdjustInventoryRequest struct {
+	ItemID           string                             `json:"item_id" binding:"required"`
+	LocationID       string                            `json:"location_id" binding:"required"`
+	AdjustmentType   inventoryentity.AdjustmentType    `json:"adjustment_type" binding:"required"`
+	QuantityChange   int                               `json:"quantity_change" binding:"required"`
+	Reason           string                            `json:"reason" binding:"required"`
+	ReferenceNumber  string                            `json:"reference_number"`
+	CycleCountID     string                            `json:"cycle_count_id"`
+	QualityCheck     bool                              `json:"quality_check"`
+	OperatorID       string                            `json:"operator_id" binding:"required"`
+	Notes            string                            `json:"notes"`
+}
+
+type OptimizeInventoryPlacementRequest struct {
+	WarehouseZones     []string                              `json:"warehouse_zones"`
+	OptimizationRules  []inventoryentity.OptimizationRule    `json:"optimization_rules"`
+	ABCAnalysis        bool                                  `json:"abc_analysis"`
+	VelocityAnalysis   bool                                  `json:"velocity_analysis"`
+	SeasonalAnalysis   bool                                  `json:"seasonal_analysis"`
+	MaxMoves           int                                   `json:"max_moves"`
+	DryRun             bool                                  `json:"dry_run"`
+}
+
+// inventoryServiceImpl implements the InventoryService interface
+type inventoryServiceImpl struct {
+	allocationService inventoryservice.AllocationService
+	// Add repositories as needed
+}
+
+// NewInventoryService creates a new inventory service instance
+func NewInventoryService(allocationService inventoryservice.AllocationService) InventoryService {
+	return &inventoryServiceImpl{
+		allocationService: allocationService,
+	}
+}
+
+func (s *inventoryServiceImpl) GetInventoryItem(ctx context.Context, id string) (*inventoryentity.InventoryItem, error) {
+	// Implementation will be added when repositories are created
+	// For now, return a mock implementation
+	return &inventoryentity.InventoryItem{
+		ID:                id,
+		ItemCode:          "MOCK-001",
+		ItemName:          "Mock Item",
+		Status:            inventoryentity.StatusAvailable,
+		TotalQuantity:     100,
+		AvailableQuantity: 80,
+		ReservedQuantity:  20,
+		AllocatedQuantity: 0,
+		LocationID:        "LOC-001",
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}, nil
+}
+
+func (s *inventoryServiceImpl) ListInventoryItems(ctx context.Context, filter *InventoryFilter) ([]*inventoryentity.InventoryItem, int64, error) {
+	// Mock implementation - replace with actual repository calls
+	items := []*inventoryentity.InventoryItem{
+		{
+			ID:                "INV-001",
+			ItemCode:          "ITEM-001",
+			ItemName:          "Sample Item 1",
+			Status:            inventoryentity.StatusAvailable,
+			TotalQuantity:     100,
+			AvailableQuantity: 80,
+			ReservedQuantity:  20,
+			LocationID:        "LOC-001",
+			CreatedAt:         time.Now(),
+			UpdatedAt:         time.Now(),
+		},
+		{
+			ID:                "INV-002",
+			ItemCode:          "ITEM-002",
+			ItemName:          "Sample Item 2",
+			Status:            inventoryentity.StatusLowStock,
+			TotalQuantity:     50,
+			AvailableQuantity: 10,
+			ReservedQuantity:  40,
+			LocationID:        "LOC-002",
+			CreatedAt:         time.Now(),
+			UpdatedAt:         time.Now(),
+		},
+	}
+
+	return items, int64(len(items)), nil
+}
+
+func (s *inventoryServiceImpl) CreateInventoryItem(ctx context.Context, req *CreateInventoryItemRequest) (*inventoryentity.InventoryItem, error) {
+	// Mock implementation - replace with actual repository calls
+	item := &inventoryentity.InventoryItem{
+		ID:                "INV-NEW",
+		ItemCode:          req.ItemCode,
+		ItemName:          req.ItemName,
+		ItemDescription:   req.ItemDescription,
+		Category:          req.Category,
+		SKU:               req.SKU,
+		Barcode:           req.Barcode,
+		UnitOfMeasure:     req.UnitOfMeasure,
+		Status:            inventoryentity.StatusAvailable,
+		LocationID:        req.LocationID,
+		TotalQuantity:     req.TotalQuantity,
+		AvailableQuantity: req.TotalQuantity,
+		MinimumStock:      req.MinimumStock,
+		MaximumStock:      req.MaximumStock,
+		ReorderPoint:      req.ReorderPoint,
+		ReorderQuantity:   req.ReorderQuantity,
+		UnitCost:          req.UnitCost,
+		ABCCategory:       req.ABCCategory,
+		IsHazardous:       req.IsHazardous,
+		RequiresSerial:    req.RequiresSerial,
+		RequiresBatch:     req.RequiresBatch,
+		ExpirationRequired: req.ExpirationRequired,
+		StorageRequirements: req.StorageRequirements,
+		QualityControl:    req.QualityControl,
+		SerialNumbers:     req.SerialNumbers,
+		BatchInfo:         req.BatchInfo,
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}
+
+	return item, nil
+}
+
+func (s *inventoryServiceImpl) UpdateInventoryItem(ctx context.Context, id string, req *UpdateInventoryItemRequest) (*inventoryentity.InventoryItem, error) {
+	// Mock implementation - replace with actual repository calls
+	item := &inventoryentity.InventoryItem{
+		ID:        id,
+		ItemCode:  "UPDATED-001",
+		ItemName:  "Updated Item",
+		Status:    inventoryentity.StatusAvailable,
+		UpdatedAt: time.Now(),
+	}
+
+	if req.ItemName != nil {
+		item.ItemName = *req.ItemName
+	}
+	if req.ItemDescription != nil {
+		item.ItemDescription = *req.ItemDescription
+	}
+
+	return item, nil
+}
+
+func (s *inventoryServiceImpl) AllocateInventory(ctx context.Context, req *AllocateInventoryRequest) (*inventoryentity.AllocationResult, error) {
+	// Convert request to domain request format
+	domainReq := &inventoryservice.AllocateInventoryRequest{
+		OrderID:             req.OrderID,
+		AllocationStrategy:  req.AllocationStrategy,
+		Priority:            req.Priority,
+		RequiresQualityCheck: req.RequiresQualityCheck,
+		ExpirationTolerance: req.ExpirationTolerance,
+		LocationPreferences: req.LocationPreferences,
+		Notes:               req.Notes,
+	}
+
+	// Convert required items
+	for _, item := range req.RequiredItems {
+		domainReq.RequiredItems = append(domainReq.RequiredItems, inventoryservice.RequiredInventoryItem{
+			ItemCode:           item.ItemCode,
+			RequiredQuantity:   item.RequiredQuantity,
+			SerialNumbers:      item.SerialNumbers,
+			BatchNumbers:       item.BatchNumbers,
+			QualityRequirement: item.QualityRequirement,
+			LocationPreference: item.LocationPreference,
+			Notes:              item.Notes,
+		})
+	}
+
+	return s.allocationService.AllocateInventory(ctx, domainReq)
+}
+
+func (s *inventoryServiceImpl) DeallocateInventory(ctx context.Context, req *DeallocateInventoryRequest) error {
+	domainReq := &inventoryservice.DeallocateInventoryRequest{
+		AllocationIDs: req.AllocationIDs,
+		Reason:        req.Reason,
+		Notes:         req.Notes,
+	}
+
+	return s.allocationService.DeallocateInventory(ctx, domainReq)
+}
+
+func (s *inventoryServiceImpl) MoveInventory(ctx context.Context, req *MoveInventoryRequest) (*inventoryentity.InventoryMovement, error) {
+	// Mock implementation - replace with actual repository calls
+	movement := &inventoryentity.InventoryMovement{
+		ID:              "MOV-001",
+		ItemID:          req.ItemID,
+		FromLocationID:  req.FromLocationID,
+		ToLocationID:    req.ToLocationID,
+		Quantity:        req.Quantity,
+		MovementType:    req.MovementType,
+		Status:          inventoryentity.MovementStatusCompleted,
+		Reason:          req.Reason,
+		SerialNumbers:   req.SerialNumbers,
+		BatchNumbers:    req.BatchNumbers,
+		QualityChecked:  req.QualityCheck,
+		OperatorID:      req.OperatorID,
+		Notes:           req.Notes,
+		CreatedAt:       time.Now(),
+		CompletedAt:     &[]time.Time{time.Now()}[0],
+	}
+
+	return movement, nil
+}
+
+func (s *inventoryServiceImpl) AdjustInventory(ctx context.Context, req *AdjustInventoryRequest) (*inventoryentity.InventoryAdjustment, error) {
+	// Mock implementation - replace with actual repository calls
+	adjustment := &inventoryentity.InventoryAdjustment{
+		ID:              "ADJ-001",
+		ItemID:          req.ItemID,
+		LocationID:      req.LocationID,
+		AdjustmentType:  req.AdjustmentType,
+		QuantityBefore:  100,
+		QuantityAfter:   100 + req.QuantityChange,
+		QuantityChange:  req.QuantityChange,
+		Reason:          req.Reason,
+		ReferenceNumber: req.ReferenceNumber,
+		CycleCountID:    req.CycleCountID,
+		QualityChecked:  req.QualityCheck,
+		OperatorID:      req.OperatorID,
+		Notes:           req.Notes,
+		CreatedAt:       time.Now(),
+	}
+
+	return adjustment, nil
+}
+
+func (s *inventoryServiceImpl) GetInventoryMovements(ctx context.Context, itemID string, page, size int) ([]*inventoryentity.InventoryMovement, int64, error) {
+	// Mock implementation
+	movements := []*inventoryentity.InventoryMovement{
+		{
+			ID:             "MOV-001",
+			ItemID:         itemID,
+			FromLocationID: "LOC-001",
+			ToLocationID:   "LOC-002",
+			Quantity:       10,
+			MovementType:   inventoryentity.MovementTypeTransfer,
+			Status:         inventoryentity.MovementStatusCompleted,
+			Reason:         "Stock relocation",
+			CreatedAt:      time.Now().Add(-24 * time.Hour),
+			CompletedAt:    &[]time.Time{time.Now().Add(-23 * time.Hour)}[0],
+		},
+	}
+
+	return movements, int64(len(movements)), nil
+}
+
+func (s *inventoryServiceImpl) GetLocationInventory(ctx context.Context, locationID string, page, size int) ([]*inventoryentity.InventoryItem, int64, error) {
+	// Mock implementation
+	items := []*inventoryentity.InventoryItem{
+		{
+			ID:                "INV-LOC-001",
+			ItemCode:          "ITEM-LOC-001",
+			ItemName:          "Location Item 1",
+			Status:            inventoryentity.StatusAvailable,
+			LocationID:        locationID,
+			TotalQuantity:     50,
+			AvailableQuantity: 40,
+			ReservedQuantity:  10,
+			CreatedAt:         time.Now(),
+			UpdatedAt:         time.Now(),
+		},
+	}
+
+	return items, int64(len(items)), nil
+}
+
+func (s *inventoryServiceImpl) GetInventoryStatistics(ctx context.Context) (*inventoryentity.InventoryStatistics, error) {
+	// Mock implementation
+	stats := &inventoryentity.InventoryStatistics{
+		TotalItems:        1000,
+		TotalQuantity:     50000,
+		AvailableQuantity: 40000,
+		ReservedQuantity:  8000,
+		AllocatedQuantity: 2000,
+		LowStockItems:     15,
+		OutOfStockItems:   3,
+		ExpiringItems:     8,
+		ValueByCategory: map[string]float64{
+			"Electronics": 250000.00,
+			"Textiles":    150000.00,
+			"Tools":       75000.00,
+		},
+		TopMovingItems: []inventoryentity.ItemMovementStat{
+			{
+				ItemCode:        "ITEM-001",
+				ItemName:        "Popular Item 1",
+				MovementCount:   250,
+				TotalQuantity:   5000,
+				AverageVelocity: 12.5,
+			},
+		},
+		LocationUtilization: map[string]float64{
+			"ZONE-A": 85.5,
+			"ZONE-B": 72.3,
+			"ZONE-C": 91.2,
+		},
+		GeneratedAt: time.Now(),
+	}
+
+	return stats, nil
+}
+
+func (s *inventoryServiceImpl) GetLowStockItems(ctx context.Context, page, size int) ([]*inventoryentity.InventoryItem, int64, error) {
+	// Mock implementation
+	items := []*inventoryentity.InventoryItem{
+		{
+			ID:                "INV-LOW-001",
+			ItemCode:          "LOW-STOCK-001",
+			ItemName:          "Low Stock Item 1",
+			Status:            inventoryentity.StatusLowStock,
+			TotalQuantity:     5,
+			AvailableQuantity: 3,
+			ReservedQuantity:  2,
+			MinimumStock:      20,
+			CreatedAt:         time.Now(),
+			UpdatedAt:         time.Now(),
+		},
+	}
+
+	return items, int64(len(items)), nil
+}
+
+func (s *inventoryServiceImpl) OptimizeInventoryPlacement(ctx context.Context, req *OptimizeInventoryPlacementRequest) (*inventoryentity.PlacementOptimizationResult, error) {
+	// Mock implementation
+	result := &inventoryentity.PlacementOptimizationResult{
+		OptimizationID:     "OPT-001",
+		TotalMovesRequired: 25,
+		EstimatedBenefit:   "15% reduction in pick time",
+		RecommendedMoves: []inventoryentity.PlacementRecommendation{
+			{
+				ItemID:            "INV-001",
+				ItemCode:          "FAST-ITEM-001",
+				CurrentLocationID: "ZONE-C-15",
+				RecommendedLocationID: "ZONE-A-03",
+				Reason:           "High velocity item should be in fast-access zone",
+				Priority:         inventoryentity.PriorityHigh,
+				EstimatedSavings: "2.5 minutes per pick",
+			},
+		},
+		PerformanceMetrics: inventoryentity.OptimizationMetrics{
+			CurrentPickEfficiency:    72.5,
+			ProjectedPickEfficiency:  87.3,
+			CurrentTravelDistance:    450.2,
+			ProjectedTravelDistance:  380.7,
+			EstimatedROI:            "8 weeks payback period",
+		},
+		GeneratedAt: time.Now(),
+	}
+
+	return result, nil
+}

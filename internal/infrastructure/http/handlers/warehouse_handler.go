@@ -51,11 +51,6 @@ func (h *WarehouseHandler) RegisterRoutes(group types.RouteGroup) {
 	inventory.POST("/:itemCode/adjust", h.AdjustInventory) // 调整库存
 	inventory.GET("/reports", h.GetInventoryReports) // 获取库存报告
 
-	// 兼容性路由（保持与原系统兼容）
-	legacy := group.Group("")
-	legacy.GET("/rest/v2/api/grid/list", h.LegacyListGrids)
-	legacy.POST("/rest/v2/api/grid/occupy", h.LegacyOccupyGrid)
-	legacy.GET("/api/tray/list", h.LegacyListTrays)
 }
 
 // Grid 网格模型
