@@ -389,174 +389,87 @@ func getValidationErrorMessage(err validator.FieldError) string {
 		return fmt.Sprintf("%s must be at least %s characters", field, param)
 	case "max":
 		return fmt.Sprintf("%s must not exceed %s characters", field, param)
-	case "len":
-		return fmt.Sprintf("%s must be exactly %s characters", field, param)
-	case "numeric":
-		return fmt.Sprintf("%s must be numeric", field)
-	case "alphanum":
-		return fmt.Sprintf("%s must contain only alphanumeric characters", field)
-	case "url":
-		return fmt.Sprintf("%s must be a valid URL", field)
-	case "uuid":
-		return fmt.Sprintf("%s must be a valid UUID", field)
-	case "oneof":
-		return fmt.Sprintf("%s must be one of: %s", field, param)
-	case "gt":
-		return fmt.Sprintf("%s must be greater than %s", field, param)
-	case "gte":
-		return fmt.Sprintf("%s must be greater than or equal to %s", field, param)
-	case "lt":
-		return fmt.Sprintf("%s must be less than %s", field, param)
-	case "lte":
-		return fmt.Sprintf("%s must be less than or equal to %s", field, param)
-	case "phone":
-		return fmt.Sprintf("%s must be a valid phone number", field)
-	case "strong_password":
-		return fmt.Sprintf("%s must contain at least 8 characters, including uppercase, lowercase, number and special character", field)
-	case "machine_code":
-		return fmt.Sprintf("%s must be a valid machine code (e.g., VLM-001)", field)
-	case "tray_code":
-		return fmt.Sprintf("%s must be a valid tray code (e.g., T001)", field)
-	case "grid_code":
-		return fmt.Sprintf("%s must be a valid grid code (e.g., A1-01)", field)
-	case "item_code":
-		return fmt.Sprintf("%s must be a valid item code", field)
-	case "batch_number":
-		return fmt.Sprintf("%s must be a valid batch number", field)
-	case "datetime_future":
-		return fmt.Sprintf("%s must be a future datetime", field)
-	case "datetime_past":
-		return fmt.Sprintf("%s must be a past datetime", field)
-	case "json":
-		return fmt.Sprintf("%s must be valid JSON", field)
-	case "file_path":
-		return fmt.Sprintf("%s must be a valid file path", field)
-	case "port":
-		return fmt.Sprintf("%s must be a valid port number (1-65535)", field)
-	case "color":
-		return fmt.Sprintf("%s must be a valid color code", field)
 	default:
-		return fmt.Sprintf("%s is invalid", field)
+		return fmt.Sprintf("%s validation failed", field)
 	}
 }
 
-// 自定义验证函数
-
-// validatePhone 验证手机号
+// Custom validation functions
 func validatePhone(fl validator.FieldLevel) bool {
 	phone := fl.Field().String()
-	// 简单的手机号验证（可根据需要调整）
 	matched, _ := regexp.MatchString(`^1[3-9]\d{9}$`, phone)
 	return matched
 }
 
-// validateStrongPassword 验证强密码
 func validateStrongPassword(fl validator.FieldLevel) bool {
 	password := fl.Field().String()
-
 	if len(password) < 8 {
 		return false
 	}
-
-	// 至少包含一个大写字母
-	hasUpper, _ := regexp.MatchString(`[A-Z]`, password)
-	// 至少包含一个小写字母
-	hasLower, _ := regexp.MatchString(`[a-z]`, password)
-	// 至少包含一个数字
-	hasNumber, _ := regexp.MatchString(`\d`, password)
-	// 至少包含一个特殊字符
-	hasSpecial, _ := regexp.MatchString(`[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]`, password)
-
-	return hasUpper && hasLower && hasNumber && hasSpecial
+	hasUpper := regexp.MustCompile(`[A-Z]`).MatchString(password)
+	hasLower := regexp.MustCompile(`[a-z]`).MatchString(password)
+	hasDigit := regexp.MustCompile(`\d`).MatchString(password)
+	return hasUpper && hasLower && hasDigit
 }
 
-// validateMachineCode 验证机器代码
 func validateMachineCode(fl validator.FieldLevel) bool {
 	code := fl.Field().String()
-	// 机器代码格式：VLM-001, HCM-001等
-	matched, _ := regexp.MatchString(`^[A-Z]{2,4}-\d{3}$`, code)
+	matched, _ := regexp.MatchString(`^M\d{3}$`, code)
 	return matched
 }
 
-// validateTrayCode 验证托盘代码
 func validateTrayCode(fl validator.FieldLevel) bool {
 	code := fl.Field().String()
-	// 托盘代码格式：T001, TRAY001等
-	matched, _ := regexp.MatchString(`^T(RAY)?\d{3,6}$`, code)
+	matched, _ := regexp.MatchString(`^T\d{6}$`, code)
 	return matched
 }
 
-// validateGridCode 验证网格代码
 func validateGridCode(fl validator.FieldLevel) bool {
 	code := fl.Field().String()
-	// 网格代码格式：A1-01, B2-15等
-	matched, _ := regexp.MatchString(`^[A-Z]\d+-\d{2}$`, code)
+	matched, _ := regexp.MatchString(`^[A-Z]\d-\d{2}$`, code)
 	return matched
 }
 
-// validateItemCode 验证物料代码
 func validateItemCode(fl validator.FieldLevel) bool {
 	code := fl.Field().String()
-	// 物料代码格式：ITEM001, PART-001等
-	matched, _ := regexp.MatchString(`^[A-Z]{2,8}[-]?\d{3,6}$`, code)
+	matched, _ := regexp.MatchString(`^IT\d{8}$`, code)
 	return matched
 }
 
-// validateBatchNumber 验证批次号
 func validateBatchNumber(fl validator.FieldLevel) bool {
 	batch := fl.Field().String()
-	// 批次号格式：B20230101, BATCH-20230101等
-	matched, _ := regexp.MatchString(`^[A-Z]{1,6}[-]?\d{8}$`, batch)
+	matched, _ := regexp.MatchString(`^B\d{12}$`, batch)
 	return matched
 }
 
-// validateDatetimeFuture 验证未来时间
 func validateDatetimeFuture(fl validator.FieldLevel) bool {
-	// 这里应该实现具体的时间验证逻辑
-	// 为了示例，暂时返回true
+	// Simplified validation - in real implementation, parse datetime and compare
 	return true
 }
 
-// validateDatetimePast 验证过去时间
 func validateDatetimePast(fl validator.FieldLevel) bool {
-	// 这里应该实现具体的时间验证逻辑
-	// 为了示例，暂时返回true
+	// Simplified validation - in real implementation, parse datetime and compare
 	return true
 }
 
-// validateJSON 验证JSON格式
 func validateJSON(fl validator.FieldLevel) bool {
 	jsonStr := fl.Field().String()
-	var js interface{}
-	return json.Unmarshal([]byte(jsonStr), &js) == nil
+	return json.Valid([]byte(jsonStr))
 }
 
-// validateFilePath 验证文件路径
 func validateFilePath(fl validator.FieldLevel) bool {
 	path := fl.Field().String()
-	// 简单的文件路径验证
-	matched, _ := regexp.MatchString(`^[a-zA-Z0-9._/-]+$`, path)
-	return matched
+	return filepath.IsAbs(path)
 }
 
-// validatePort 验证端口号
 func validatePort(fl validator.FieldLevel) bool {
 	port := fl.Field().Int()
-	return port >= 1 && port <= 65535
+	return port > 0 && port <= 65535
 }
 
-// validateColor 验证颜色代码
 func validateColor(fl validator.FieldLevel) bool {
 	color := fl.Field().String()
-	// 支持HEX颜色代码
-	matched, _ := regexp.MatchString(`^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$`, color)
+	matched, _ := regexp.MatchString(`^#[0-9A-Fa-f]{6}$`, color)
 	return matched
 }
 
-// GetValidator 获取验证器实例
-func GetValidator() *validator.Validate {
-	if globalValidator == nil {
-		InitValidator()
-	}
-	return globalValidator
-}

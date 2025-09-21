@@ -46,7 +46,7 @@ func (h *AuthHandler) RegisterRoutes(group types.RouteGroup) {
 // LoginRequest 登录请求
 type LoginRequest struct {
 	Username string `json:"username" binding:"required,min=3,max=50" example:"admin"`
-	Password string `json:"password" binding:"required,min=6,max=100" example:"password123"`
+	Password string `json:"password" binding:"required,min=1,max=100" example:"password123"`
 	Remember bool   `json:"remember" example:"false"`
 }
 
@@ -142,7 +142,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		"role":     authResult.User.Role,
 	})
 
-	response.Success(c, loginResp, "Login successful")
+	response.Success(c, loginResp)
 }
 
 // Logout 用户登出
@@ -172,7 +172,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	}
 
 	h.logger.Info("User logged out successfully")
-	response.Success(c, nil, "Logout successful")
+	response.Success(c, nil)
 }
 
 // RefreshToken 刷新令牌
@@ -224,7 +224,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		Permissions: authResult.User.Permissions,
 	}
 
-	response.Success(c, loginResp, "Token refreshed successfully")
+	response.Success(c, loginResp)
 }
 
 // GetProfile 获取用户配置文件
@@ -254,7 +254,7 @@ func (h *AuthHandler) GetProfile(c *gin.Context) {
 		Status:   "active",
 	}
 
-	response.Success(c, profile, "Profile retrieved successfully")
+	response.Success(c, profile)
 }
 
 // UpdateProfile 更新用户配置文件
@@ -279,7 +279,7 @@ func (h *AuthHandler) UpdateProfile(c *gin.Context) {
 
 	// 这里应该更新数据库中的用户信息
 	// 为了示例，我们直接返回更新后的配置文件
-	response.Success(c, profile, "Profile updated successfully")
+	response.Success(c, profile)
 }
 
 // ChangePassword 修改密码
@@ -304,7 +304,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 
 	// 这里应该验证当前密码并更新新密码
 	// 为了示例，我们直接返回成功响应
-	response.Success(c, nil, "Password changed successfully")
+	response.Success(c, nil)
 }
 
 // LegacyLogin 兼容旧版登录接口

@@ -1,9 +1,6 @@
 package router
 
 import (
-	"net/http"
-	"time"
-
 	"github.com/gin-gonic/gin"
 
 	"go-backend/internal/infrastructure/http/middleware"
@@ -42,9 +39,6 @@ func (r *Router) Setup() {
 
 	// API路由组
 	r.setupAPIRoutes()
-
-	// 健康检查路由
-	r.setupHealthRoutes()
 }
 
 // setupGlobalMiddleware 设置全局中间件
@@ -58,11 +52,11 @@ func (r *Router) setupGlobalMiddleware() {
 	// 日志中间件
 	r.engine.Use(middleware.RequestLogger())
 
-	// 限流中间件
-	r.engine.Use(middleware.RateLimit(middleware.RateLimitConfig{
-		RequestsPerSecond: r.config.GetInt("server.rate_limit"),
-		BurstSize:         r.config.GetInt("server.burst_size"),
-	}))
+	// 限流中间件 (临时禁用用于开发)
+	// r.engine.Use(middleware.RateLimit(middleware.RateLimitConfig{
+	//	RequestsPerSecond: r.config.GetInt("server.rate_limit"),
+	//	BurstSize:         r.config.GetInt("server.burst_size"),
+	// }))
 
 	// 错误处理中间件
 	r.engine.Use(middleware.ErrorHandler(middleware.ErrorHandlerConfig{
@@ -97,40 +91,6 @@ func (r *Router) setupAPIRoutes() {
 	}
 }
 
-// setupHealthRoutes 设置健康检查路由
-func (r *Router) setupHealthRoutes() {
-	r.engine.GET("/health", r.healthCheck)
-	r.engine.GET("/health/ready", r.readinessCheck)
-	r.engine.GET("/health/live", r.livenessCheck)
-}
-
-// healthCheck 健康检查处理器
-func (r *Router) healthCheck(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"status":    "healthy",
-		"timestamp": time.Now().UTC(),
-		"version":   r.config.GetString("app.version"),
-	})
-}
-
-// readinessCheck 就绪检查处理器
-func (r *Router) readinessCheck(c *gin.Context) {
-	// 这里可以添加依赖服务检查
-	c.JSON(http.StatusOK, gin.H{
-		"status": "ready",
-		"checks": gin.H{
-			"database": "healthy",
-			"cache":    "healthy",
-		},
-	})
-}
-
-// livenessCheck 存活检查处理器
-func (r *Router) livenessCheck(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"status": "alive",
-	})
-}
 
 // Engine 获取Gin引擎
 func (r *Router) Engine() *gin.Engine {
@@ -189,8 +149,11 @@ func (rg *RouteGroup) Group(relativePath string, handlers ...interface{}) types.
 func convertHandlers(handlers ...interface{}) []gin.HandlerFunc {
 	var ginHandlers []gin.HandlerFunc
 	for _, handler := range handlers {
-		if ginHandler, ok := handler.(gin.HandlerFunc); ok {
-			ginHandlers = append(ginHandlers, ginHandler)
+		switch h := handler.(type) {
+		case gin.HandlerFunc:
+			ginHandlers = append(ginHandlers, h)
+		case func(*gin.Context):
+			ginHandlers = append(ginHandlers, gin.HandlerFunc(h))
 		}
 	}
 	return ginHandlers

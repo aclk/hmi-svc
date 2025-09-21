@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -10,7 +10,6 @@ import (
 
 	"go-backend/internal/shared/types"
 	"go-backend/pkg/response"
-	"go-backend/pkg/errors"
 )
 
 // AuthConfig 认证配置
@@ -424,7 +423,7 @@ func validateToken(tokenString, secret string) (*Claims, error) {
 		return claims, nil
 	}
 
-	return nil, jwt.ErrTokenInvalid
+	return nil, errors.New("invalid token")
 }
 
 // setUserContext 设置用户上下文
@@ -557,7 +556,7 @@ func RefreshToken(tokenString, secret string, newExpiration time.Duration) (stri
 
 	// 检查token是否在可刷新时间内
 	if time.Until(claims.ExpiresAt.Time) > newExpiration/2 {
-		return "", errors.New(errors.CodeUnauthorized, "Token refresh not required yet")
+		return "", errors.New("token refresh not required yet")
 	}
 
 	// 生成新token

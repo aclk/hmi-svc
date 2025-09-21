@@ -1,12 +1,12 @@
 package middleware
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"html"
 	"mime/multipart"
-	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -269,9 +269,13 @@ func RequestLogging() gin.HandlerFunc {
 
 // Timeout 请求超时中间件
 func Timeout(timeout time.Duration) gin.HandlerFunc {
-	return gin.TimeoutWithHandler(timeout, func(c *gin.Context) {
-		response.RequestTimeout(c, "Request timeout")
-	})
+	return func(c *gin.Context) {
+		// 简单的超时处理实现
+		ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
 }
 
 // CompressResponse 响应压缩中间件

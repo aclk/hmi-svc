@@ -3,18 +3,14 @@ package middleware
 import (
 	"crypto/md5"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-
-	"go-backend/pkg/response"
 )
 
 // CacheConfig 缓存配置
@@ -201,7 +197,6 @@ func (c *InMemoryCache) cleanup() {
 		select {
 		case <-c.cleanupTicker.C:
 			c.mu.Lock()
-			now := time.Now()
 			for key, item := range c.items {
 				if item.IsExpired() {
 					c.size -= item.Size()

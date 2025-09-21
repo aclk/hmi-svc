@@ -4,11 +4,13 @@ import (
 	"time"
 )
 
-// APIResponse 统一API响应结构
+// APIResponse 统一API响应结构 - 兼容前后端格式
 type APIResponse struct {
 	Success bool        `json:"success"`
+	Code    int         `json:"code"`              // 前端兼容字段
+	Message string      `json:"message"`           // 前端兼容字段
 	Data    interface{} `json:"data,omitempty"`
-	Meta    *Meta       `json:"meta"`
+	Meta    *Meta       `json:"meta,omitempty"`    // 可选元数据
 	Errors  []Error     `json:"errors,omitempty"`
 }
 

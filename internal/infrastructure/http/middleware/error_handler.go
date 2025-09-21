@@ -3,7 +3,6 @@ package middleware
 import (
 	"fmt"
 	"log"
-	"net/http"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -87,9 +86,12 @@ func handlePanic(c *gin.Context, recovered interface{}, cfg ErrorHandlerConfig) 
 }
 
 // handleErrors 处理收集的错误
-func handleErrors(c *gin.Context, ginErrors gin.ErrorsSlice, cfg ErrorHandlerConfig) {
+func handleErrors(c *gin.Context, ginErrors []*gin.Error, cfg ErrorHandlerConfig) {
 	// 获取最后一个错误（通常是最重要的）
-	lastError := ginErrors.Last()
+	if len(ginErrors) == 0 {
+		return
+	}
+	lastError := ginErrors[len(ginErrors)-1]
 
 	var appErr *errors.AppError
 	var ok bool
@@ -210,33 +212,6 @@ func logError(c *gin.Context, appErr *errors.AppError) {
 	}
 }
 
-// getValidationErrorMessage 获取验证错误消息
-func getValidationErrorMessage(err validator.FieldError) string {
-	switch err.Tag() {
-	case "required":
-		return fmt.Sprintf("%s is required", err.Field())
-	case "email":
-		return fmt.Sprintf("%s must be a valid email address", err.Field())
-	case "min":
-		return fmt.Sprintf("%s must be at least %s", err.Field(), err.Param())
-	case "max":
-		return fmt.Sprintf("%s must not exceed %s", err.Field(), err.Param())
-	case "len":
-		return fmt.Sprintf("%s must be exactly %s characters", err.Field(), err.Param())
-	case "alphanum":
-		return fmt.Sprintf("%s must contain only alphanumeric characters", err.Field())
-	case "numeric":
-		return fmt.Sprintf("%s must be numeric", err.Field())
-	case "oneof":
-		return fmt.Sprintf("%s must be one of: %s", err.Field(), err.Param())
-	case "url":
-		return fmt.Sprintf("%s must be a valid URL", err.Field())
-	case "uuid":
-		return fmt.Sprintf("%s must be a valid UUID", err.Field())
-	default:
-		return fmt.Sprintf("%s is invalid", err.Field())
-	}
-}
 
 // AbortWithError 终止请求并设置错误
 func AbortWithError(c *gin.Context, appErr *errors.AppError) {

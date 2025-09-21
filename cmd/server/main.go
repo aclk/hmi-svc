@@ -24,17 +24,21 @@ func main() {
 		port = "8080"
 	}
 
+	// 设置路由
+	app.Router.Setup()
+
 	// 设置HTTP服务器
 	server := &http.Server{
-		Addr:    ":" + port,
+		Addr:    "0.0.0.0:" + port,
 		Handler: app.Router.Engine(),
 	}
 
 	// 启动服务器
 	go func() {
-		app.Logger.Info(fmt.Sprintf("Starting VLM HMI Backend v2 on port %s", port))
+		app.Logger.Info(fmt.Sprintf("Starting VLM HMI Backend v1 on port %s", port))
 		app.Logger.Info("API Documentation available at: http://localhost:" + port + "/swagger/index.html")
 		app.Logger.Info("Health Check available at: http://localhost:" + port + "/health")
+		app.Logger.Info("WebSocket available at: ws://localhost:" + port + "/ws")
 
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Failed to start server: %v", err)

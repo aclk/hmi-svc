@@ -122,7 +122,7 @@ func (h *IntegrationHandler) GetWMSSyncStatus(c *gin.Context) {
 		Status:        "healthy",
 	}
 
-	response.Success(c, status, "WMS sync status retrieved successfully")
+	response.Success(c, status)
 }
 
 // StartWMSSync 开始WMS同步
@@ -142,7 +142,7 @@ func (h *IntegrationHandler) StartWMSSync(c *gin.Context) {
 		"sync_id":    "sync_12345",
 		"started_at": "2023-01-01T00:00:00Z",
 		"status":     "started",
-	}, "WMS sync started successfully")
+	})
 }
 
 // StopWMSSync 停止WMS同步
@@ -161,7 +161,7 @@ func (h *IntegrationHandler) StopWMSSync(c *gin.Context) {
 	response.Success(c, gin.H{
 		"stopped_at": "2023-01-01T00:01:00Z",
 		"status":     "stopped",
-	}, "WMS sync stopped successfully")
+	})
 }
 
 // GetWMSItems 获取WMS物料
@@ -198,7 +198,7 @@ func (h *IntegrationHandler) GetWMSItems(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, items, "WMS items retrieved successfully")
+	response.Success(c, items)
 }
 
 // SyncWMSItems 同步WMS物料
@@ -231,12 +231,12 @@ func (h *IntegrationHandler) SyncWMSItems(c *gin.Context) {
 		"force_sync":   req.ForceSync,
 		"started_at":   "2023-01-01T00:00:00Z",
 		"status":       "in_progress",
-	}, "WMS items sync started successfully")
+	})
 }
 
 // GetWMSOrders 获取WMS订单
 func (h *IntegrationHandler) GetWMSOrders(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // CompleteWMSOrder 完成WMS订单
@@ -251,7 +251,7 @@ func (h *IntegrationHandler) CompleteWMSOrder(c *gin.Context) {
 		"order_id":     orderID,
 		"completed_at": "2023-01-01T00:00:00Z",
 		"status":       "completed",
-	}, "WMS order completed successfully")
+	})
 }
 
 // GetPLCStatus 获取PLC状态
@@ -280,7 +280,7 @@ func (h *IntegrationHandler) GetPLCStatus(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, status, "PLC status retrieved successfully")
+	response.Success(c, status)
 }
 
 // ConnectPLC 连接PLC
@@ -300,7 +300,7 @@ func (h *IntegrationHandler) ConnectPLC(c *gin.Context) {
 		"connected_at": "2023-01-01T00:00:00Z",
 		"address":      "192.168.1.100:502",
 		"status":       "connected",
-	}, "PLC connected successfully")
+	})
 }
 
 // DisconnectPLC 断开PLC连接
@@ -319,7 +319,7 @@ func (h *IntegrationHandler) DisconnectPLC(c *gin.Context) {
 	response.Success(c, gin.H{
 		"disconnected_at": "2023-01-01T00:00:00Z",
 		"status":          "disconnected",
-	}, "PLC disconnected successfully")
+	})
 }
 
 // GetPLCTags 获取PLC标签
@@ -359,7 +359,7 @@ func (h *IntegrationHandler) GetPLCTags(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, tags, "PLC tags retrieved successfully")
+	response.Success(c, tags)
 }
 
 // GetPLCTagValue 获取PLC标签值
@@ -397,7 +397,7 @@ func (h *IntegrationHandler) GetPLCTagValue(c *gin.Context) {
 		"value":     tagValue,
 		"read_at":   "2023-01-01T00:00:00Z",
 		"status":    "success",
-	}, "PLC tag value retrieved successfully")
+	})
 }
 
 // SetPLCTagValue 设置PLC标签值
@@ -434,7 +434,7 @@ func (h *IntegrationHandler) SetPLCTagValue(c *gin.Context) {
 		"value":      req.Value,
 		"written_at": "2023-01-01T00:00:00Z",
 		"status":     "success",
-	}, "PLC tag value set successfully")
+	})
 }
 
 // GetExternalConnections 获取外部连接状态
@@ -466,7 +466,7 @@ func (h *IntegrationHandler) GetExternalConnections(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, connections, "External connections retrieved successfully")
+	response.Success(c, connections)
 }
 
 // HandleWebhook 处理Webhook
@@ -487,12 +487,12 @@ func (h *IntegrationHandler) HandleWebhook(c *gin.Context) {
 	response.Success(c, gin.H{
 		"processed_at": "2023-01-01T00:00:00Z",
 		"status":       "processed",
-	}, "Webhook processed successfully")
+	})
 }
 
 // GetExternalAPIs 获取外部API列表
 func (h *IntegrationHandler) GetExternalAPIs(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // TestExternalAPI 测试外部API
@@ -504,7 +504,7 @@ func (h *IntegrationHandler) TestExternalAPI(c *gin.Context) {
 		"status":    "success",
 		"tested_at": "2023-01-01T00:00:00Z",
 		"response_time": "120ms",
-	}, "External API test completed successfully")
+	})
 }
 
 // LegacySyncAllItems 兼容旧版同步所有物料接口

@@ -108,7 +108,7 @@ func (h *HealthHandler) Health(c *gin.Context) {
 		Environment: "development",
 	}
 
-	response.Success(c, status, "Service is healthy")
+	response.Success(c, status)
 }
 
 // Liveness 存活检查
@@ -124,7 +124,7 @@ func (h *HealthHandler) Liveness(c *gin.Context) {
 	response.Success(c, gin.H{
 		"status":    "alive",
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
-	}, "Service is alive")
+	})
 }
 
 // Readiness 就绪检查
@@ -178,11 +178,11 @@ func (h *HealthHandler) Readiness(c *gin.Context) {
 
 	if !isReady {
 		status.Status = "not_ready"
-		response.ServiceUnavailable(c, status, "Service is not ready")
+		response.ServiceUnavailable(c, "Service is not ready")
 		return
 	}
 
-	response.Success(c, status, "Service is ready")
+	response.Success(c, status)
 }
 
 // DetailedHealth 详细健康检查
@@ -236,11 +236,11 @@ func (h *HealthHandler) DetailedHealth(c *gin.Context) {
 
 	if !overallHealthy {
 		status.Status = "degraded"
-		response.ServiceUnavailable(c, status, "Some services are unhealthy")
+		response.ServiceUnavailable(c, "Some services are unhealthy")
 		return
 	}
 
-	response.Success(c, status, "All services are healthy")
+	response.Success(c, status)
 }
 
 // HealthMetrics 健康指标
@@ -252,7 +252,7 @@ func (h *HealthHandler) DetailedHealth(c *gin.Context) {
 // @Router /api/v1/health/metrics [get]
 func (h *HealthHandler) HealthMetrics(c *gin.Context) {
 	metrics := h.getHealthMetrics()
-	response.Success(c, metrics, "Health metrics retrieved successfully")
+	response.Success(c, metrics)
 }
 
 // SystemInfo 系统信息
@@ -280,7 +280,7 @@ func (h *HealthHandler) SystemInfo(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, info, "System information retrieved successfully")
+	response.Success(c, info)
 }
 
 // Version 版本信息
@@ -298,7 +298,7 @@ func (h *HealthHandler) Version(c *gin.Context) {
 		"go_version": "go1.20.0",
 	}
 
-	response.Success(c, version, "Version information retrieved successfully")
+	response.Success(c, version)
 }
 
 // SystemStats 系统统计
@@ -320,7 +320,7 @@ func (h *HealthHandler) SystemStats(c *gin.Context) {
 		"error_count":    5, // 模拟数据
 	}
 
-	response.Success(c, stats, "System statistics retrieved successfully")
+	response.Success(c, stats)
 }
 
 // 辅助方法

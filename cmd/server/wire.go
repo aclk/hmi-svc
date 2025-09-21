@@ -1,3 +1,4 @@
+//go:generate wire
 //go:build wireinject
 // +build wireinject
 
@@ -17,6 +18,8 @@ import (
 	"go-backend/internal/infrastructure/http/handlers"
 	"go-backend/internal/infrastructure/http/router"
 	"go-backend/internal/infrastructure/container"
+	"go-backend/internal/infrastructure/websocket"
+	"go-backend/internal/shared/types"
 	"go-backend/pkg/logger"
 	"go-backend/pkg/validator"
 )
@@ -74,6 +77,10 @@ var ApplicationServiceSet = wire.NewSet(
 
 // HTTP处理器提供者集合
 var HandlerSet = wire.NewSet(
+	// WebSocket相关
+	websocket.NewHub,
+	handlers.NewWebSocketHandler,
+
 	// 认证处理器
 	handlers.NewAuthHandler,
 
@@ -87,7 +94,7 @@ var HandlerSet = wire.NewSet(
 	handlers.NewIntegrationHandler,
 
 	// 系统管理处理器
-	handlers.NewSystemHandler,
+	ProvideSystemHandler,
 
 	// 健康检查处理器
 	handlers.NewHealthHandler,
@@ -161,8 +168,8 @@ func ProvideIntegrationHandler(integrationService *integrationservice.Service, l
 }
 
 // ProvideSystemHandler 提供系统管理处理器
-func ProvideSystemHandler(systemService *systemservice.Service, logger types.Logger) *handlers.SystemHandler {
-	return handlers.NewSystemHandler(systemService, logger)
+func ProvideSystemHandler(container *container.Container, logger types.Logger, wsHub *websocket.Hub) *handlers.SystemHandler {
+	return handlers.NewSystemHandler(container, logger, wsHub)
 }
 
 // ProvideHealthHandler 提供健康检查处理器
@@ -178,6 +185,7 @@ func ProvideRouter(
 	integrationHandler *handlers.IntegrationHandler,
 	systemHandler *handlers.SystemHandler,
 	healthHandler *handlers.HealthHandler,
+	wsHandler *handlers.WebSocketHandler,
 	config types.Config,
 	logger types.Logger,
 ) *router.Router {
@@ -189,6 +197,7 @@ func ProvideRouter(
 			integrationHandler,
 			systemHandler,
 			healthHandler,
+			wsHandler,
 		},
 		config,
 		logger,
@@ -216,85 +225,3 @@ func ProvideServiceRegistry(
 	return registry
 }
 
-// 高级依赖注入配置
-
-// DatabaseProviderSet 数据库相关提供者
-var DatabaseProviderSet = wire.NewSet(
-	database.NewConnection,
-	database.NewMigrator,
-	database.NewDatabase,
-)
-
-// CacheProviderSet 缓存相关提供者
-var CacheProviderSet = wire.NewSet(
-	cache.NewRedisCache,
-	wire.Bind(new(types.Cache), new(*cache.RedisCache)),
-)
-
-// MetricsProviderSet 指标相关提供者
-var MetricsProviderSet = wire.NewSet(
-	metrics.NewPrometheusMetrics,
-	wire.Bind(new(types.Metrics), new(*metrics.PrometheusMetrics)),
-)
-
-// ExternalServiceProviderSet 外部服务提供者
-var ExternalServiceProviderSet = wire.NewSet(
-	external.NewPLCService,
-	external.NewWMSService,
-	external.NewWebSocketService,
-)
-
-// 完整的提供者集合（包含所有可选依赖）
-var FullAppSet = wire.NewSet(
-	ConfigSet,
-	InfrastructureSet,
-	DatabaseProviderSet,
-	CacheProviderSet,
-	MetricsProviderSet,
-	ExternalServiceProviderSet,
-	DomainServiceSet,
-	ApplicationServiceSet,
-	HandlerSet,
-	RouterSet,
-	NewApplication,
-)
-
-// InitializeFullApplication 初始化完整的应用程序（包含所有可选组件）
-func InitializeFullApplication() (*Application, error) {
-	wire.Build(FullAppSet)
-	return &Application{}, nil
-}
-
-// 测试专用的提供者集合
-var TestAppSet = wire.NewSet(
-	config.NewTestConfig,
-	database.NewTestDatabase,
-	logger.NewTestLogger,
-	validator.NewValidator,
-	// 使用模拟服务
-	mockservices.NewMockAuthService,
-	mockservices.NewMockMachineService,
-	// ... 其他模拟服务
-	NewTestApplication,
-)
-
-// TestApplication 测试应用程序
-type TestApplication struct {
-	*Application
-	// 测试专用字段
-	TestDB types.Database
-}
-
-// NewTestApplication 创建测试应用程序
-func NewTestApplication(app *Application, testDB types.Database) *TestApplication {
-	return &TestApplication{
-		Application: app,
-		TestDB:      testDB,
-	}
-}
-
-// InitializeTestApplication 初始化测试应用程序
-func InitializeTestApplication() (*TestApplication, error) {
-	wire.Build(TestAppSet)
-	return &TestApplication{}, nil
-}

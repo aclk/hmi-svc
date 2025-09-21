@@ -1,0 +1,151 @@
+# Go Backend Template Configuration
+# 用于将当前项目转换为可复用模板的配置文件
+
+template:
+  name: "VLM-HMI-Go-Backend-Template"
+  version: "v2.0.0"
+  description: "现代化 DDD 架构的 Go 后端模板，适用于工业自动化和仓储管理系统"
+  author: "VLM HMI Team"
+  license: "MIT"
+
+# 模板化配置
+template_config:
+  # 需要替换的变量
+  variables:
+    project_name: "vlm-hmi-backend"           # 项目名称
+    module_name: "github.com/your-org/vlm-hmi-backend"  # Go模块名
+    db_name: "wms.db"                         # 数据库名
+    default_port: "8080"                      # 默认端口
+    service_name: "VLM HMI Backend"           # 服务名称
+
+  # 需要模板化的文件（支持 Go template 语法）
+  template_files:
+    - "go.mod"
+    - "config.example.yaml"
+    - "config.yaml"
+    - "docker-compose.yml"
+    - "Dockerfile"
+    - "README.md"
+    - "cmd/server/main.go"
+    - "internal/infrastructure/config/config.go"
+
+  # 可选功能模块（用户可选择启用/禁用）
+  optional_modules:
+    websocket:
+      enabled: true
+      description: "WebSocket 实时通信支持"
+      files:
+        - "internal/infrastructure/websocket/"
+
+    plc_integration:
+      enabled: true
+      description: "PLC Modbus TCP 集成"
+      files:
+        - "internal/infrastructure/external/plc/"
+
+    wms_integration:
+      enabled: true
+      description: "外部 WMS 系统集成"
+      files:
+        - "internal/infrastructure/external/wms/"
+
+    cache_redis:
+      enabled: false
+      description: "Redis 缓存支持"
+      dependencies:
+        - "github.com/go-redis/redis/v8"
+
+    metrics_prometheus:
+      enabled: false
+      description: "Prometheus 指标监控"
+      dependencies:
+        - "github.com/prometheus/client_golang"
+
+# 目录结构说明
+directory_structure:
+  required:
+    - "cmd/server/"                    # 应用入口点
+    - "internal/application/services/" # 应用服务层
+    - "internal/domain/"              # 领域层
+    - "internal/infrastructure/"      # 基础设施层
+    - "internal/shared/"              # 共享组件
+    - "pkg/response/"                 # 公共响应包
+    - "pkg/errors/"                   # 公共错误包
+    - "tests/integration/"            # 集成测试
+
+  optional:
+    - "docs/"                         # 文档目录
+    - "api/swagger/"                  # API 文档
+    - "examples/"                     # 示例代码
+    - "scripts/"                      # 脚本文件
+
+# 依赖包管理
+dependencies:
+  required:
+    - "github.com/gin-gonic/gin"      # HTTP 框架
+    - "gorm.io/gorm"                  # ORM
+    - "gorm.io/driver/sqlite"         # SQLite 驱动
+    - "github.com/google/wire"        # 依赖注入
+    - "github.com/spf13/viper"        # 配置管理
+    - "go.uber.org/zap"               # 日志框架
+
+  optional:
+    - "github.com/golang-jwt/jwt/v4"  # JWT 认证
+    - "github.com/go-playground/validator/v10"  # 验证框架
+    - "github.com/swaggo/gin-swagger" # Swagger 文档
+    - "github.com/gorilla/websocket"  # WebSocket
+
+# 开发工具配置
+dev_tools:
+  makefile: true                      # 生成 Makefile
+  dockerfile: true                    # 生成 Dockerfile
+  docker_compose: true                # 生成 docker-compose.yml
+  github_actions: false               # GitHub Actions CI/CD
+  air_config: true                    # Air 热重载配置
+
+# 代码生成器配置
+generators:
+  domain_entity:
+    template: "templates/entity.go.tmpl"
+    output: "internal/domain/{{.module}}/entity/{{.name}}.go"
+
+  domain_repository:
+    template: "templates/repository.go.tmpl"
+    output: "internal/domain/{{.module}}/repository/{{.name}}_repository.go"
+
+  application_service:
+    template: "templates/service.go.tmpl"
+    output: "internal/application/services/{{.name}}_service.go"
+
+  http_handler:
+    template: "templates/handler.go.tmpl"
+    output: "internal/infrastructure/http/handlers/{{.name}}_handler.go"
+
+# 初始化脚本
+init_scripts:
+  - name: "setup"
+    description: "初始化项目依赖和配置"
+    command: "make setup"
+
+  - name: "generate"
+    description: "生成代码和文档"
+    command: "make generate"
+
+  - name: "test"
+    description: "运行测试套件"
+    command: "make test"
+
+# 文档生成
+documentation:
+  api_docs: true                      # 生成 API 文档
+  architecture_docs: true            # 生成架构文档
+  deployment_docs: true              # 生成部署文档
+  development_guide: true            # 生成开发指南
+
+# 质量保证
+quality_assurance:
+  linting: true                       # 代码检查
+  testing: true                       # 单元测试
+  integration_testing: true          # 集成测试
+  coverage_threshold: 80              # 测试覆盖率阈值
+  security_scanning: true            # 安全扫描

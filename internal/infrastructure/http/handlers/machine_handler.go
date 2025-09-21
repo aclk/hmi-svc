@@ -7,7 +7,6 @@ import (
 
 	"go-backend/internal/shared/types"
 	"go-backend/pkg/response"
-	"go-backend/pkg/errors"
 )
 
 // MachineHandler 机器控制处理器
@@ -40,7 +39,9 @@ func (h *MachineHandler) RegisterRoutes(group types.RouteGroup) {
 	machines.POST("/:id/start", h.StartMachine)   // 启动机器
 	machines.POST("/:id/stop", h.StopMachine)     // 停止机器
 	machines.POST("/:id/reset", h.ResetMachine)   // 重置机器
-	machines.GET("/:id/status", h.GetMachineStatus) // 获取机器状态
+	machines.GET("/:id/status", h.GetMachineStatus) // 获取单个机器状态
+	machines.GET("/status", h.GetMachinesStatus)    // 获取所有机器状态
+	machines.POST("/operate", h.MachineOperate)     // 机器操作
 
 	// 机器任务路由
 	tasks := machines.Group("/:id/tasks")
@@ -210,8 +211,8 @@ func (h *MachineHandler) ListMachines(c *gin.Context) {
 
 	// 构建分页响应
 	builder := response.NewBuilder(c).Success()
-	builder.WithPagination(page, size, total)
-	builder.JSON(200, filteredMachines, "Machines retrieved successfully")
+	builder.SetPagination(page, size, int64(total))
+	builder.Data(filteredMachines).OK()
 }
 
 // GetMachine 获取单个机器
@@ -248,7 +249,7 @@ func (h *MachineHandler) GetMachine(c *gin.Context) {
 			CreatedAt:   "2023-01-01T00:00:00Z",
 			UpdatedAt:   "2023-01-01T00:00:00Z",
 		}
-		response.Success(c, machine, "Machine retrieved successfully")
+		response.Success(c, machine)
 		return
 	}
 
@@ -295,7 +296,7 @@ func (h *MachineHandler) CreateMachine(c *gin.Context) {
 		"type":         machine.Type,
 	})
 
-	response.Created(c, machine, "Machine created successfully")
+	response.Created(c, machine)
 }
 
 // UpdateMachine 更新机器
@@ -351,7 +352,7 @@ func (h *MachineHandler) UpdateMachine(c *gin.Context) {
 		machine.Description = *req.Description
 	}
 
-	response.Success(c, machine, "Machine updated successfully")
+	response.Success(c, machine)
 }
 
 // DeleteMachine 删除机器
@@ -386,7 +387,7 @@ func (h *MachineHandler) DeleteMachine(c *gin.Context) {
 		"machine_id": id,
 	})
 
-	response.NoContent(c, "Machine deleted successfully")
+	response.NoContent(c)
 }
 
 // StartMachine 启动机器
@@ -418,7 +419,7 @@ func (h *MachineHandler) StartMachine(c *gin.Context) {
 	response.Success(c, gin.H{
 		"machine_id": id,
 		"status":     "starting",
-	}, "Machine start command sent successfully")
+	})
 }
 
 // StopMachine 停止机器
@@ -448,7 +449,7 @@ func (h *MachineHandler) StopMachine(c *gin.Context) {
 	response.Success(c, gin.H{
 		"machine_id": id,
 		"status":     "stopping",
-	}, "Machine stop command sent successfully")
+	})
 }
 
 // ResetMachine 重置机器
@@ -463,7 +464,7 @@ func (h *MachineHandler) ResetMachine(c *gin.Context) {
 	response.Success(c, gin.H{
 		"machine_id": id,
 		"status":     "resetting",
-	}, "Machine reset command sent successfully")
+	})
 }
 
 // GetMachineStatus 获取机器状态
@@ -485,7 +486,7 @@ func (h *MachineHandler) GetMachineStatus(c *gin.Context) {
 		Uptime:        86400,
 	}
 
-	response.Success(c, status, "Machine status retrieved successfully")
+	response.Success(c, status)
 }
 
 // ListMachineTasks 获取机器任务列表
@@ -511,7 +512,7 @@ func (h *MachineHandler) ListMachineTasks(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, tasks, "Machine tasks retrieved successfully")
+	response.Success(c, tasks)
 }
 
 // CreateMachineTask 创建机器任务
@@ -540,37 +541,37 @@ func (h *MachineHandler) CreateMachineTask(c *gin.Context) {
 		UpdatedAt: "2023-01-01T00:00:00Z",
 	}
 
-	response.Created(c, task, "Machine task created successfully")
+	response.Created(c, task)
 }
 
 // GetMachineTask 获取单个任务
 func (h *MachineHandler) GetMachineTask(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // UpdateMachineTask 更新任务
 func (h *MachineHandler) UpdateMachineTask(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // CancelMachineTask 取消任务
 func (h *MachineHandler) CancelMachineTask(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // GetMachineMetrics 获取机器指标
 func (h *MachineHandler) GetMachineMetrics(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // GetMachineLogs 获取机器日志
 func (h *MachineHandler) GetMachineLogs(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // GetMachineAlarms 获取机器报警
 func (h *MachineHandler) GetMachineAlarms(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // LegacyStartMachine 兼容旧版启动机器接口
@@ -598,4 +599,73 @@ func (h *MachineHandler) LegacyGetStatus(c *gin.Context) {
 			"health": "ok",
 		},
 	})
+}
+
+// GetMachinesStatus 获取所有机器状态（全局状态查询）
+// @Summary 获取所有机器状态
+// @Description 获取系统中所有机器的状态信息
+// @Tags 机器管理
+// @Produce json
+// @Success 200 {object} response.Response{data=MachineStatus} "获取成功"
+// @Failure 500 {object} response.Response "内部错误"
+// @Router /api/v1/machines/status [get]
+func (h *MachineHandler) GetMachinesStatus(c *gin.Context) {
+	// 模拟全局机器状态数据
+	status := MachineStatus{
+		MachineID:     1,
+		Status:        "running",
+		Health:        "healthy",
+		Position:      map[string]interface{}{"x": 100.5, "y": 200.0, "z": 50.0},
+		Sensors:       map[string]interface{}{"temperature": 25.5, "humidity": 60.2, "laser_status": "active"},
+		LastHeartbeat: "2023-01-01T00:00:00Z",
+		Uptime:        86400,
+	}
+
+	response.Success(c, status)
+}
+
+// MachineOperateRequest 机器操作请求
+type MachineOperateRequest struct {
+	Operation  string                 `json:"operation" binding:"required" example:"move"`
+	TagName    string                 `json:"tagName,omitempty" example:"position_x"`
+	Value      string                 `json:"value,omitempty" example:"100"`
+	Parameters map[string]interface{} `json:"parameters,omitempty"`
+}
+
+// MachineOperate 机器操作
+// @Summary 机器操作
+// @Description 执行机器操作命令
+// @Tags 机器管理
+// @Accept json
+// @Produce json
+// @Param request body MachineOperateRequest true "操作请求"
+// @Success 200 {object} response.Response "操作成功"
+// @Failure 400 {object} response.Response "请求参数错误"
+// @Failure 500 {object} response.Response "内部错误"
+// @Router /api/v1/machines/operate [post]
+func (h *MachineHandler) MachineOperate(c *gin.Context) {
+	var req MachineOperateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request parameters", err.Error())
+		return
+	}
+
+	// 模拟处理机器操作
+	operationResult := map[string]interface{}{
+		"operation": req.Operation,
+		"status":    "success",
+		"message":   "Operation completed successfully",
+		"timestamp": "2023-01-01T00:00:00Z",
+	}
+
+	if req.TagName != "" && req.Value != "" {
+		operationResult["tag_name"] = req.TagName
+		operationResult["value"] = req.Value
+	}
+
+	if req.Parameters != nil {
+		operationResult["parameters"] = req.Parameters
+	}
+
+	response.Success(c, operationResult)
 }

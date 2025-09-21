@@ -235,8 +235,8 @@ func (h *WarehouseHandler) ListGrids(c *gin.Context) {
 
 	// 构建分页响应
 	builder := response.NewBuilder(c).Success()
-	builder.WithPagination(page, size, total)
-	builder.JSON(200, filteredGrids, "Grids retrieved successfully")
+	builder.SetPagination(page, size, int64(total))
+	builder.Data(filteredGrids).OK()
 }
 
 // GetGrid 获取单个网格
@@ -277,7 +277,7 @@ func (h *WarehouseHandler) GetGrid(c *gin.Context) {
 			CreatedAt: "2023-01-01T00:00:00Z",
 			UpdatedAt: "2023-01-01T00:00:00Z",
 		}
-		response.Success(c, grid, "Grid retrieved successfully")
+		response.Success(c, grid)
 		return
 	}
 
@@ -328,7 +328,7 @@ func (h *WarehouseHandler) CreateGrid(c *gin.Context) {
 		"position":  grid.Position,
 	})
 
-	response.Created(c, grid, "Grid created successfully")
+	response.Created(c, grid)
 }
 
 // UpdateGrid 更新网格
@@ -371,7 +371,7 @@ func (h *WarehouseHandler) UpdateGrid(c *gin.Context) {
 		grid.MaxWeight = *req.MaxWeight
 	}
 
-	response.Success(c, grid, "Grid updated successfully")
+	response.Success(c, grid)
 }
 
 // DeleteGrid 删除网格
@@ -393,7 +393,7 @@ func (h *WarehouseHandler) DeleteGrid(c *gin.Context) {
 		"grid_id": id,
 	})
 
-	response.NoContent(c, "Grid deleted successfully")
+	response.NoContent(c)
 }
 
 // OccupyGrid 占用网格
@@ -420,7 +420,7 @@ func (h *WarehouseHandler) OccupyGrid(c *gin.Context) {
 		"grid_id":   id,
 		"tray_code": req.TrayCode,
 		"status":    "occupied",
-	}, "Grid occupied successfully")
+	})
 }
 
 // ReleaseGrid 释放网格
@@ -435,7 +435,7 @@ func (h *WarehouseHandler) ReleaseGrid(c *gin.Context) {
 	response.Success(c, gin.H{
 		"grid_id": id,
 		"status":  "empty",
-	}, "Grid released successfully")
+	})
 }
 
 // ListTrays 获取托盘列表
@@ -468,7 +468,7 @@ func (h *WarehouseHandler) ListTrays(c *gin.Context) {
 		},
 	}
 
-	response.Success(c, trays, "Trays retrieved successfully")
+	response.Success(c, trays)
 }
 
 // GetTray 获取单个托盘
@@ -505,7 +505,7 @@ func (h *WarehouseHandler) GetTray(c *gin.Context) {
 			CreatedAt: "2023-01-01T00:00:00Z",
 			UpdatedAt: "2023-01-01T00:00:00Z",
 		}
-		response.Success(c, tray, "Tray retrieved successfully")
+		response.Success(c, tray)
 		return
 	}
 
@@ -514,17 +514,17 @@ func (h *WarehouseHandler) GetTray(c *gin.Context) {
 
 // CreateTray 创建托盘
 func (h *WarehouseHandler) CreateTray(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // UpdateTray 更新托盘
 func (h *WarehouseHandler) UpdateTray(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // DeleteTray 删除托盘
 func (h *WarehouseHandler) DeleteTray(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // MoveTray 移动托盘
@@ -552,27 +552,27 @@ func (h *WarehouseHandler) MoveTray(c *gin.Context) {
 		"from_grid": req.FromGrid,
 		"to_grid":   req.ToGrid,
 		"status":    "moving",
-	}, "Tray move initiated successfully")
+	})
 }
 
 // ListInventory 获取库存列表
 func (h *WarehouseHandler) ListInventory(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // GetInventoryItem 获取库存项目
 func (h *WarehouseHandler) GetInventoryItem(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // AdjustInventory 调整库存
 func (h *WarehouseHandler) AdjustInventory(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // GetInventoryReports 获取库存报告
 func (h *WarehouseHandler) GetInventoryReports(c *gin.Context) {
-	response.Success(c, nil, "Feature not implemented")
+	response.Success(c, nil)
 }
 
 // LegacyListGrids 兼容旧版网格列表接口

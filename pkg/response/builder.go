@@ -31,6 +31,8 @@ func NewBuilder(c *gin.Context) *Builder {
 		ctx: c,
 		response: APIResponse{
 			Success: true,
+			Code:    StatusOK,      // 默认成功状态码
+			Message: "Success",     // 默认成功消息
 			Meta: &Meta{
 				Timestamp: time.Now().UTC(),
 				RequestID: requestID,
@@ -44,12 +46,28 @@ func NewBuilder(c *gin.Context) *Builder {
 // Success 设置成功响应
 func (b *Builder) Success() *Builder {
 	b.response.Success = true
+	b.response.Code = StatusOK
+	if b.response.Message == "" {
+		b.response.Message = "Success"
+	}
 	return b
 }
 
 // Error 设置错误响应
 func (b *Builder) Error() *Builder {
 	b.response.Success = false
+	return b
+}
+
+// Message 设置响应消息
+func (b *Builder) Message(message string) *Builder {
+	b.response.Message = message
+	return b
+}
+
+// Code 设置响应代码
+func (b *Builder) Code(code int) *Builder {
+	b.response.Code = code
 	return b
 }
 
@@ -74,6 +92,9 @@ func (b *Builder) List(items interface{}, pagination *Pagination) *Builder {
 // AddError 添加错误信息
 func (b *Builder) AddError(code, message string) *Builder {
 	b.response.Success = false
+	if b.response.Message == "Success" || b.response.Message == "" {
+		b.response.Message = message // 设置主错误消息
+	}
 	b.response.Errors = append(b.response.Errors, Error{
 		Code:      code,
 		Message:   message,
@@ -196,42 +217,42 @@ func (b *Builder) NoContent() {
 
 // BadRequest 发送错误请求响应 (400)
 func (b *Builder) BadRequest() {
-	b.Error().JSON(StatusBadRequest)
+	b.Error().Code(StatusBadRequest).JSON(StatusBadRequest)
 }
 
 // Unauthorized 发送未授权响应 (401)
 func (b *Builder) Unauthorized() {
-	b.Error().JSON(StatusUnauthorized)
+	b.Error().Code(StatusUnauthorized).JSON(StatusUnauthorized)
 }
 
 // Forbidden 发送禁止访问响应 (403)
 func (b *Builder) Forbidden() {
-	b.Error().JSON(StatusForbidden)
+	b.Error().Code(StatusForbidden).JSON(StatusForbidden)
 }
 
 // NotFound 发送未找到响应 (404)
 func (b *Builder) NotFound() {
-	b.Error().JSON(StatusNotFound)
+	b.Error().Code(StatusNotFound).JSON(StatusNotFound)
 }
 
 // Conflict 发送冲突响应 (409)
 func (b *Builder) Conflict() {
-	b.Error().JSON(StatusConflict)
+	b.Error().Code(StatusConflict).JSON(StatusConflict)
 }
 
 // UnprocessableEntity 发送无法处理实体响应 (422)
 func (b *Builder) UnprocessableEntity() {
-	b.Error().JSON(StatusUnprocessableEntity)
+	b.Error().Code(StatusUnprocessableEntity).JSON(StatusUnprocessableEntity)
 }
 
 // TooManyRequests 发送请求过多响应 (429)
 func (b *Builder) TooManyRequests() {
-	b.Error().JSON(StatusTooManyRequests)
+	b.Error().Code(StatusTooManyRequests).JSON(StatusTooManyRequests)
 }
 
 // InternalServerError 发送内部服务器错误响应 (500)
 func (b *Builder) InternalServerError() {
-	b.Error().JSON(StatusInternalServerError)
+	b.Error().Code(StatusInternalServerError).JSON(StatusInternalServerError)
 }
 
 // 全局便捷函数
@@ -307,4 +328,33 @@ func InternalError(c *gin.Context, message string) {
 // ErrorWithCode 创建自定义错误码响应
 func ErrorWithCode(c *gin.Context, statusCode int, code, message string) {
 	NewBuilder(c).AddError(code, message).JSON(statusCode)
+}
+
+// Direct response functions for middleware compatibility
+func Unauthorized(c *gin.Context, message string) {
+	UnauthorizedError(c, message)
+}
+
+func Forbidden(c *gin.Context, message string) {
+	ForbiddenError(c, message)
+}
+
+func BadRequest(c *gin.Context, message string, details ...string) {
+	builder := NewBuilder(c).AddError("BAD_REQUEST", message)
+	if len(details) > 0 {
+		builder.AddDetailedError("BAD_REQUEST", message, details[0], nil)
+	}
+	builder.BadRequest()
+}
+
+func TooManyRequests(c *gin.Context, message string) {
+	NewBuilder(c).AddError("TOO_MANY_REQUESTS", message).TooManyRequests()
+}
+
+func ServiceUnavailable(c *gin.Context, message string) {
+	NewBuilder(c).AddError("SERVICE_UNAVAILABLE", message).JSON(StatusServiceUnavailable)
+}
+
+func NotFound(c *gin.Context, message string) {
+	NotFoundError(c, message)
 }
