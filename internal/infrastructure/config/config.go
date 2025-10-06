@@ -176,9 +176,8 @@ func setDefaults() {
 	viper.SetDefault("database.log_level", "warn")
 
 	// JWT defaults
-	viper.SetDefault("jwt.secret", "your-secret-key")
+	// 注意: JWT secrets 不设置默认值,必须通过环境变量或配置文件提供
 	viper.SetDefault("jwt.expiration", "24h")
-	viper.SetDefault("jwt.refresh_secret", "your-refresh-secret")
 	viper.SetDefault("jwt.refresh_expiration", "168h") // 7 days
 	viper.SetDefault("jwt.issuer", "vlm-hmi")
 
@@ -214,23 +213,88 @@ func setDefaults() {
 
 // validateConfig 验证配置
 func validateConfig(config *Config) error {
+	// 服务器端口验证
 	if config.Server.Port <= 0 || config.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", config.Server.Port)
 	}
 
-	if config.JWT.Secret == "" || config.JWT.Secret == "your-secret-key" {
-		return fmt.Errorf("JWT secret must be configured")
-	}
-
-	if config.Database.URL == "" {
-		return fmt.Errorf("database URL must be configured")
-	}
-
+	// 服务器模式验证
 	validModes := map[string]bool{"debug": true, "release": true, "test": true}
 	if !validModes[config.Server.Mode] {
 		return fmt.Errorf("invalid server mode: %s", config.Server.Mode)
 	}
 
+	// 生产环境必须使用release模式
+	if config.IsProduction() && config.Server.Mode != "release" {
+		return fmt.Errorf("production environment must use 'release' mode, got '%s'", config.Server.Mode)
+	}
+
+	// JWT Secret验证
+	if config.JWT.Secret == "" {
+		return fmt.Errorf("JWT secret is required (set VLM_JWT_SECRET environment variable)")
+	}
+
+	// 检查是否使用了不安全的默认值
+	unsafeDefaults := []string{
+		"your-secret-key",
+		"your-super-secret-jwt-key",
+		"your-super-secret-jwt-key-minimum-32-characters",
+	}
+	for _, unsafe := range unsafeDefaults {
+		if config.JWT.Secret == unsafe {
+			return fmt.Errorf("JWT secret cannot use default value '%s'. Generate secure key with: openssl rand -base64 32", unsafe)
+		}
+	}
+
+	// JWT Secret强度验证 - 开发环境警告,生产环境强制
+	if len(config.JWT.Secret) < 32 {
+		if config.IsProduction() {
+			return fmt.Errorf("JWT secret must be at least 32 characters in production (current: %d chars)", len(config.JWT.Secret))
+		}
+		fmt.Printf("[WARNING] JWT secret should be at least 32 characters (current: %d chars). Generate with: openssl rand -base64 32\n", len(config.JWT.Secret))
+	}
+
+	// JWT Refresh Secret验证
+	if config.JWT.RefreshSecret == "" {
+		return fmt.Errorf("JWT refresh secret is required (set VLM_JWT_REFRESH_SECRET environment variable)")
+	}
+
+	// 检查refresh secret是否使用了不安全的默认值
+	unsafeRefreshDefaults := []string{
+		"your-refresh-secret",
+		"your-super-secret-refresh-key",
+		"your-super-secret-refresh-key-minimum-32-characters",
+	}
+	for _, unsafe := range unsafeRefreshDefaults {
+		if config.JWT.RefreshSecret == unsafe {
+			return fmt.Errorf("JWT refresh secret cannot use default value '%s'. Generate secure key with: openssl rand -base64 32", unsafe)
+		}
+	}
+
+	// JWT Refresh Secret强度验证
+	if len(config.JWT.RefreshSecret) < 32 {
+		if config.IsProduction() {
+			return fmt.Errorf("JWT refresh secret must be at least 32 characters in production (current: %d chars)", len(config.JWT.RefreshSecret))
+		}
+		fmt.Printf("[WARNING] JWT refresh secret should be at least 32 characters (current: %d chars). Generate with: openssl rand -base64 32\n", len(config.JWT.RefreshSecret))
+	}
+
+	// 确保access token和refresh token使用不同的密钥
+	if config.JWT.Secret == config.JWT.RefreshSecret {
+		return fmt.Errorf("JWT secret and refresh secret must be different for security reasons")
+	}
+
+	// 数据库配置验证
+	if config.Database.URL == "" {
+		return fmt.Errorf("database URL must be configured")
+	}
+
+	// 生产环境WMS API密钥验证
+	if config.IsProduction() && config.WMS.APIKey == "" {
+		return fmt.Errorf("WMS API key is required in production environment (set VLM_WMS_API_KEY)")
+	}
+
+	// 日志级别验证
 	validLogLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
 	if !validLogLevels[config.Logger.Level] {
 		return fmt.Errorf("invalid log level: %s", config.Logger.Level)

@@ -4,6 +4,33 @@
 
 ## 🎯 核心问题（立即处理）
 
+### 0. 安全配置优化 (P1-7) ⚠️
+```bash
+# ❌ 问题：硬编码的不安全JWT默认值
+# 已修复：移除默认值,强制环境变量配置
+
+# ✅ 生成安全密钥 (必须执行)
+openssl rand -base64 32  # 生成JWT secret
+openssl rand -base64 32  # 生成JWT refresh secret (必须不同)
+
+# 配置环境变量
+export VLM_JWT_SECRET="your-generated-secret-here"
+export VLM_JWT_REFRESH_SECRET="your-generated-refresh-secret-here"
+
+# 或创建 .env 文件 (从 .env.example 复制)
+cp .env.example .env
+# 编辑 .env 替换示例密钥为真实密钥
+```
+
+**安全要求**：
+- JWT secret 最小32字符 (生产环境强制)
+- JWT refresh secret 最小32字符 (生产环境强制)
+- 两个secret必须不同
+- 生产环境必须配置 WMS_API_KEY
+- 生产环境必须使用 release 模式
+
+---
+
 ### 1. 稳定性风险：panic滥用
 ```bash
 # 查找所有panic
@@ -134,9 +161,9 @@ go get github.com/prometheus/client_golang/prometheus
 - [ ] 启用CI/CD流水线
 
 ### P1 - 重要优化（下周）
+- [x] P1-7: 安全配置优化 (JWT密钥验证)
 - [ ] 修复context.Background()滥用
 - [ ] 添加资源清理（defer Close()）
-- [ ] 环境变量配置机制
 - [ ] Prometheus监控
 
 ### P2 - 持续改进
@@ -273,6 +300,193 @@ cat .github/workflows/ci.yml | grep "name:"
 3. **开始修复P0问题**: 按照指南逐步执行
 4. **推送CI/CD配置**: `git add .github/ && git commit && git push`
 5. **定期Review**: 每周检查优化进度
+
+---
+
+## 🔐 安全配置详解
+
+### JWT密钥配置 (必读)
+
+#### 开发环境快速启动
+```bash
+# 1. 复制环境变量模板
+cp .env.example .env
+
+# 2. 生成安全密钥
+JWT_SECRET=$(openssl rand -base64 32)
+JWT_REFRESH_SECRET=$(openssl rand -base64 32)
+
+# 3. 写入.env文件
+echo "VLM_JWT_SECRET=$JWT_SECRET" >> .env
+echo "VLM_JWT_REFRESH_SECRET=$JWT_REFRESH_SECRET" >> .env
+
+# 4. 启动应用
+make dev
+```
+
+#### 生产环境部署
+```bash
+# 生成生产密钥 (32+字符)
+openssl rand -base64 48 > jwt_secret.txt
+openssl rand -base64 48 > jwt_refresh_secret.txt
+
+# 设置环境变量 (Kubernetes/Docker)
+export VLM_JWT_SECRET=$(cat jwt_secret.txt)
+export VLM_JWT_REFRESH_SECRET=$(cat jwt_refresh_secret.txt)
+export VLM_WMS_API_KEY="your-production-wms-key"
+export VLM_SERVER_MODE=release
+
+# 验证配置
+./vlm-hmi-server --validate-config
+```
+
+### 配置验证规则
+
+应用启动时会自动验证以下安全规则:
+
+✅ **开发环境 (SERVER_MODE=debug)**
+- JWT secret: 最小32字符 (警告)
+- JWT refresh secret: 最小32字符 (警告)
+- 两个secret必须不同 (强制)
+- WMS API key: 可选
+
+✅ **生产环境 (SERVER_MODE=release)**
+- JWT secret: 最小32字符 (强制,否则启动失败)
+- JWT refresh secret: 最小32字符 (强制,否则启动失败)
+- 两个secret必须不同 (强制)
+- WMS API key: 必须配置 (强制)
+- 服务器模式: 必须是release (强制)
+
+### 环境变量优先级
+
+配置加载顺序 (后者覆盖前者):
+1. 内置默认值 (非安全配置项)
+2. config.yaml 配置文件
+3. 环境变量 (带 VLM_ 前缀)
+
+```bash
+# 环境变量命名规则
+配置项: jwt.secret → 环境变量: VLM_JWT_SECRET
+配置项: wms.api_key → 环境变量: VLM_WMS_API_KEY
+配置项: server.mode → 环境变量: VLM_SERVER_MODE
+```
+
+### 安全最佳实践
+
+#### ❌ 不要这样做
+```bash
+# 硬编码在代码中
+JWT_SECRET="hardcoded-secret"  # 危险!
+
+# 使用弱密钥
+JWT_SECRET="12345"  # 太短!
+
+# 相同的密钥
+JWT_SECRET="same-key"
+JWT_REFRESH_SECRET="same-key"  # 必须不同!
+
+# 提交到Git
+git add .env  # 绝对禁止!
+```
+
+#### ✅ 正确的做法
+```bash
+# 使用环境变量
+export VLM_JWT_SECRET="$(openssl rand -base64 32)"
+
+# 使用密钥管理系统
+# AWS Secrets Manager
+VLM_JWT_SECRET=$(aws secretsmanager get-secret-value --secret-id jwt-secret)
+
+# HashiCorp Vault
+VLM_JWT_SECRET=$(vault kv get -field=jwt_secret secret/vlm-hmi)
+
+# Kubernetes Secrets
+kubectl create secret generic vlm-secrets \
+  --from-literal=jwt-secret=$(openssl rand -base64 32) \
+  --from-literal=jwt-refresh-secret=$(openssl rand -base64 32)
+```
+
+### 配置文件模板
+
+#### Docker Compose
+```yaml
+# docker-compose.yml
+services:
+  vlm-hmi:
+    image: vlm-hmi:latest
+    environment:
+      - VLM_JWT_SECRET=${JWT_SECRET}
+      - VLM_JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
+      - VLM_WMS_API_KEY=${WMS_API_KEY}
+      - VLM_SERVER_MODE=release
+    env_file:
+      - .env.production  # 不提交到Git!
+```
+
+#### Kubernetes
+```yaml
+# deployment.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vlm-secrets
+type: Opaque
+data:
+  jwt-secret: <base64-encoded>
+  jwt-refresh-secret: <base64-encoded>
+---
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+      - name: vlm-hmi
+        env:
+        - name: VLM_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: vlm-secrets
+              key: jwt-secret
+        - name: VLM_JWT_REFRESH_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: vlm-secrets
+              key: jwt-refresh-secret
+```
+
+### 常见错误排查
+
+#### 错误1: "JWT secret is required"
+```bash
+# 原因: 未设置环境变量
+# 解决:
+export VLM_JWT_SECRET="$(openssl rand -base64 32)"
+export VLM_JWT_REFRESH_SECRET="$(openssl rand -base64 32)"
+```
+
+#### 错误2: "JWT secret cannot use default value"
+```bash
+# 原因: 使用了 .env.example 中的示例值
+# 解决: 生成新密钥
+openssl rand -base64 32 > /dev/stdout
+```
+
+#### 错误3: "JWT secret must be at least 32 characters"
+```bash
+# 原因: 密钥太短
+# 解决: 使用更长的密钥
+openssl rand -base64 48  # 生成更长的密钥
+```
+
+#### 错误4: "JWT secret and refresh secret must be different"
+```bash
+# 原因: 使用了相同的密钥
+# 解决: 分别生成
+export VLM_JWT_SECRET="$(openssl rand -base64 32)"
+export VLM_JWT_REFRESH_SECRET="$(openssl rand -base64 32)"
+```
 
 ---
 

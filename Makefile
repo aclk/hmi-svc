@@ -159,6 +159,27 @@ setup:
 	$(GOMOD) tidy
 	@echo "Development environment setup complete"
 
+# Setup development environment with security
+setup-secure:
+	@echo "Setting up secure development environment..."
+	@chmod +x ./scripts/setup-dev-env.sh
+	@./scripts/setup-dev-env.sh
+	$(GOMOD) download
+	$(GOMOD) tidy
+	@echo "Secure development environment setup complete"
+
+# Validate security configuration
+validate-security:
+	@echo "Validating security configuration..."
+	@chmod +x ./scripts/validate-security-config.sh
+	@./scripts/validate-security-config.sh
+
+# Test security configuration
+test-security:
+	@echo "Running security configuration tests..."
+	$(GOTEST) -v ./internal/infrastructure/config -run "TestJWTSecretValidation|TestProductionModeValidation|TestNoDefaultSecrets"
+	@echo "Security tests complete"
+
 # Lint code (requires golangci-lint)
 lint:
 	@echo "Linting code..."
@@ -189,25 +210,28 @@ update:
 # Show help
 help:
 	@echo "Available targets:"
-	@echo "  build         - Build the application"
-	@echo "  build-all     - Build for multiple platforms"
-	@echo "  clean         - Clean build artifacts"
-	@echo "  deps          - Download dependencies"
-	@echo "  fmt           - Format code"
-	@echo "  vet           - Vet code"
-	@echo "  test          - Run tests"
-	@echo "  test-coverage - Run tests with coverage"
-	@echo "  dev           - Run in development mode"
-	@echo "  run           - Build and run the application"
-	@echo "  install       - Install the application"
-	@echo "  swagger       - Generate Swagger documentation"
-	@echo "  docker        - Build Docker image"
-	@echo "  docker-run    - Run Docker container"
-	@echo "  docker-clean  - Stop and remove Docker container"
-	@echo "  release       - Create release package"
-	@echo "  setup         - Setup development environment"
-	@echo "  lint          - Lint code (requires golangci-lint)"
-	@echo "  security      - Run security scan (requires gosec)"
-	@echo "  benchmark     - Run benchmark tests"
-	@echo "  update        - Update dependencies"
-	@echo "  help          - Show this help message"
+	@echo "  build              - Build the application"
+	@echo "  build-all          - Build for multiple platforms"
+	@echo "  clean              - Clean build artifacts"
+	@echo "  deps               - Download dependencies"
+	@echo "  fmt                - Format code"
+	@echo "  vet                - Vet code"
+	@echo "  test               - Run tests"
+	@echo "  test-coverage      - Run tests with coverage"
+	@echo "  test-security      - Run security configuration tests"
+	@echo "  dev                - Run in development mode"
+	@echo "  run                - Build and run the application"
+	@echo "  install            - Install the application"
+	@echo "  swagger            - Generate Swagger documentation"
+	@echo "  docker             - Build Docker image"
+	@echo "  docker-run         - Run Docker container"
+	@echo "  docker-clean       - Stop and remove Docker container"
+	@echo "  release            - Create release package"
+	@echo "  setup              - Setup development environment"
+	@echo "  setup-secure       - Setup secure development environment (recommended)"
+	@echo "  validate-security  - Validate security configuration"
+	@echo "  lint               - Lint code (requires golangci-lint)"
+	@echo "  security           - Run security scan (requires gosec)"
+	@echo "  benchmark          - Run benchmark tests"
+	@echo "  update             - Update dependencies"
+	@echo "  help               - Show this help message"
