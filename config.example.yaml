@@ -63,6 +63,12 @@ logger:
   max_age: 7
   compress: true
 
+monitoring:
+  enabled: true           # Enable Prometheus metrics
+  metrics_port: 9090      # Metrics endpoint port (if different from server port)
+  metrics_path: /metrics  # Metrics endpoint path
+  collect_interval: 30s   # System metrics collection interval
+
 redis:
   host: localhost
   port: 6379

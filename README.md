@@ -270,20 +270,46 @@ WantedBy=multi-user.target
 
 ## Monitoring
 
+### Prometheus & Grafana Integration
+
+The backend includes comprehensive monitoring with Prometheus metrics and Grafana dashboards.
+
+#### Quick Start
+
+1. Enable monitoring in `config.yaml`:
+```yaml
+monitoring:
+  enabled: true
+  metrics_path: /metrics
+```
+
+2. Start the monitoring stack:
+```bash
+docker-compose -f docker-compose.monitoring.yml up -d
+```
+
+3. Access the services:
+- **Prometheus**: http://localhost:9090
+- **Grafana**: http://localhost:3000 (admin/admin)
+- **Metrics Endpoint**: http://localhost:8080/metrics
+
+#### Available Metrics
+
+- **HTTP Metrics**: Request rate, latency (p95/p99), concurrent requests
+- **Business Metrics**: Device status, tray counts, instruction execution, PLC operations
+- **System Metrics**: Goroutines, memory usage, GC stats
+- **Cache Metrics**: Cache hit rate, cache size
+
+#### Documentation
+
+- [Monitoring Quick Start](docs/MONITORING_QUICKSTART.md)
+- [Complete Monitoring Guide](docs/MONITORING.md)
+- [Metrics Usage Examples](examples/metrics_example.go)
+
 ### Health Check
 
 ```bash
 curl http://localhost:8080/health
-```
-
-### Metrics
-
-The application exposes metrics at `/metrics` endpoint (when enabled):
-
-```yaml
-metrics:
-  enabled: true
-  path: "/metrics"
 ```
 
 ### Logging

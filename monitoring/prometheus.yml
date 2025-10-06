@@ -1,0 +1,50 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'vlm-hmi'
+    environment: 'development'
+
+# Alertmanager configuration (optional)
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets:
+#           - alertmanager:9093
+
+# Load rules once and periodically evaluate them
+# rule_files:
+#   - "alerts.yml"
+
+scrape_configs:
+  # VLM HMI Go Backend
+  - job_name: 'vlm-hmi-go-backend'
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+        labels:
+          service: 'go-backend'
+          version: 'v1'
+
+    # Scrape metrics from /metrics endpoint
+    metrics_path: '/metrics'
+
+    # Optional: Basic auth if needed
+    # basic_auth:
+    #   username: 'prometheus'
+    #   password: 'secret'
+
+    # Optional: TLS config if using HTTPS
+    # tls_config:
+    #   insecure_skip_verify: true
+
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Optional: Monitor other services
+  # - job_name: 'vlm-plc'
+  #   static_configs:
+  #     - targets: ['plc-simulator:9091']
+  #       labels:
+  #         service: 'plc-simulator'

@@ -2,9 +2,11 @@ package router
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"go-backend/internal/infrastructure/http/handlers"
 	"go-backend/internal/infrastructure/http/middleware"
+	"go-backend/internal/infrastructure/metrics"
 	"go-backend/internal/shared/types"
 )
 
@@ -50,6 +52,11 @@ func (r *Router) setupGlobalMiddleware() {
 	// 请求ID中间件
 	r.engine.Use(middleware.RequestID())
 
+	// Prometheus metrics中间件 (在日志之前以获得准确的timing)
+	if r.config.GetBool("monitoring.enabled") {
+		r.engine.Use(metrics.PrometheusMiddleware())
+	}
+
 	// 日志中间件
 	r.engine.Use(middleware.RequestLogger())
 
@@ -72,6 +79,12 @@ func (r *Router) setupGlobalMiddleware() {
 
 // setupAPIRoutes 设置API路由
 func (r *Router) setupAPIRoutes() {
+	// Prometheus metrics端点
+	if r.config.GetBool("monitoring.enabled") {
+		r.engine.GET("/metrics", gin.WrapH(promhttp.Handler()))
+		r.logger.Info("Prometheus metrics endpoint enabled at /metrics")
+	}
+
 	// API v1 组
 	v1 := r.engine.Group("/api/v1")
 	v1.Use(middleware.APIVersion("v1"))
