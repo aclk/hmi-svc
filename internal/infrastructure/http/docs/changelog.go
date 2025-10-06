@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -655,12 +654,18 @@ func (cm *ChangelogManager) GetChangelog() gin.HandlerFunc {
 				return changelogs[i].ReleaseDate.After(changelogs[j].ReleaseDate)
 			})
 
-			response.Success(c, changelogs, "Changelogs retrieved successfully")
+			response.NewBuilder(c).
+				Data(changelogs).
+				Message("Changelogs retrieved successfully").
+				OK()
 			return
 		}
 
 		if changelog, exists := cm.changelogs[version]; exists {
-			response.Success(c, changelog, "Changelog retrieved successfully")
+			response.NewBuilder(c).
+			Data(changelog).
+			Message("Changelog retrieved successfully").
+			OK()
 		} else {
 			response.NotFound(c, "Changelog not found for version "+version)
 		}
@@ -681,12 +686,18 @@ func (cm *ChangelogManager) GetMigrationGuide() gin.HandlerFunc {
 		// 查找目标版本的变更日志
 		if changelog, exists := cm.changelogs[to]; exists && changelog.Migration != nil {
 			changelog.Migration.FromVersion = from
-			response.Success(c, changelog.Migration, "Migration guide retrieved successfully")
+			response.NewBuilder(c).
+				Data(changelog.Migration).
+				Message("Migration guide retrieved successfully").
+				OK()
 		} else {
 			// 生成动态迁移指南
 			guide := cm.generateMigrationGuide(to, []Change{})
 			guide.FromVersion = from
-			response.Success(c, guide, "Migration guide generated successfully")
+			response.NewBuilder(c).
+				Data(guide).
+				Message("Migration guide generated successfully").
+				OK()
 		}
 	}
 }

@@ -60,7 +60,7 @@ func (s *MachineApplicationService) OperateMachine(ctx context.Context, cmd *Ope
 
 	executedAt := time.Now()
 
-	return s.withTransactionResult(ctx, func(ctx context.Context) (*OperateMachineResult, error) {
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
 		// 验证机器存在且可操作
 		// 验证用户权限
 		// 执行具体操作
@@ -136,7 +136,7 @@ func (s *MachineApplicationService) OperateMachine(ctx context.Context, cmd *Ope
 			duration = &d
 
 		default:
-			return nil, errors.NewValidationError(fmt.Sprintf("不支持的操作: %s", cmd.Operation), nil)
+			return nil, errors.New(errors.CodeInvalidParameter, fmt.Sprintf("不支持的操作: %s", cmd.Operation))
 		}
 
 		result := &OperateMachineResult{
@@ -159,6 +159,11 @@ func (s *MachineApplicationService) OperateMachine(ctx context.Context, cmd *Ope
 
 		return result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return result.(*OperateMachineResult), nil
 }
 
 // GetMachineStatusQuery 获取机器状态查询
@@ -412,7 +417,7 @@ func (s *MachineApplicationService) Calibrate(ctx context.Context, cmd *Calibrat
 
 	startTime := time.Now()
 
-	return s.withTransactionResult(ctx, func(ctx context.Context) (*CalibrateResult, error) {
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
 		// 执行校准过程
 		// 根据校准类型执行不同的校准步骤
 		var results map[string]interface{}
@@ -437,7 +442,7 @@ func (s *MachineApplicationService) Calibrate(ctx context.Context, cmd *Calibrat
 				"sensors_calibrated":  true,
 			}
 		default:
-			return nil, errors.NewValidationError(fmt.Sprintf("不支持的校准类型: %s", cmd.Type), nil)
+			return nil, errors.New(errors.CodeInvalidParameter, fmt.Sprintf("不支持的校准类型: %s", cmd.Type))
 		}
 
 		endTime := time.Now()
@@ -462,6 +467,11 @@ func (s *MachineApplicationService) Calibrate(ctx context.Context, cmd *Calibrat
 
 		return result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return result.(*CalibrateResult), nil
 }
 
 // EmergencyStopCommand 紧急停止命令

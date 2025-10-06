@@ -1,12 +1,10 @@
 package docs
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -568,7 +566,11 @@ func (g *DocGenerator) parseValidationRules(rules string, schema *Schema) {
 			}
 		} else if strings.HasPrefix(part, "oneof=") {
 			enumStr := part[6:]
-			schema.Enum = strings.Split(enumStr, " ")
+			enumValues := strings.Split(enumStr, " ")
+			schema.Enum = make([]interface{}, len(enumValues))
+			for i, v := range enumValues {
+				schema.Enum[i] = v
+			}
 		} else if part == "email" {
 			schema.Format = "email"
 		} else if part == "url" {
@@ -705,7 +707,10 @@ func AutoGenerateAPI(config AutoDocConfig) gin.HandlerFunc {
 		if c.Request.URL.Path == "/docs/api.json" {
 			spec := generator.GetSwaggerSpec()
 			if spec != nil {
-				response.Success(c, spec, "API documentation generated successfully")
+				response.NewBuilder(c).
+				Data(spec).
+				Message("API documentation generated successfully").
+				OK()
 			} else {
 				response.InternalError(c, "Failed to generate API documentation")
 			}

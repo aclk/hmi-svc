@@ -1,121 +1,159 @@
-# WMS Operator Go Backend Configuration
-# Copy this file to config.yaml and modify as needed
+# VLM HMI Go Backend Configuration Template
+# Copy this file to config.yaml and adjust values for your environment.
 
-# Server configuration
 server:
-  port: 8080                    # HTTP server port
-  mode: release                 # Gin mode: debug, release, test
-  read_timeout: 30              # Read timeout in seconds
-  write_timeout: 30             # Write timeout in seconds
+  port: 8080
+  mode: release            # debug, release, test
+  read_timeout: 10s
+  write_timeout: 10s
+  idle_timeout: 60s
+  cors:
+    allow_origins:
+      - "http://localhost:3000"
+      - "http://localhost:5173"
+      - "tauri://localhost"
+    allow_methods:
+      - "GET"
+      - "POST"
+      - "PUT"
+      - "DELETE"
+      - "OPTIONS"
+    allow_headers:
+      - "Origin"
+      - "Content-Type"
+      - "Authorization"
 
-# Database configuration
+# Database connection (SQLite by default)
 database:
-  url: "wms.db"                # SQLite database file path
-  max_idle_conns: 10           # Maximum idle connections
-  max_open_conns: 100          # Maximum open connections
-  conn_max_lifetime: 3600      # Connection max lifetime in seconds
+  driver: sqlite
+  url: "wms.db"
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime: 300s
+  log_level: warn
 
-# JWT authentication configuration
 jwt:
-  secret: "your-secret-key-change-this-in-production"  # JWT signing secret (CHANGE THIS!)
-  expiration: 1800             # Token expiration in seconds (30 minutes)
-  issuer: "wms-operator"       # JWT issuer
+  secret: "change-me"
+  expiration: 24h
+  refresh_secret: "change-me-too"
+  refresh_expiration: 168h
+  issuer: "vlm-hmi"
 
-# PLC/Modbus configuration
 plc:
-  ip: "192.168.110.250"         # PLC IP address
-  port: 502                    # Modbus TCP port
-  timeout: 10                  # Connection timeout in seconds
-  slave_id: 1                  # Modbus slave ID
+  ip: "192.168.1.100"
+  port: 502
+  slave_id: 1
+  timeout: 5s
+  simulation: true       # true: 使用模拟PLC响应; false: 连接真实PLC设备
+  simulation_delay: 10s  # 模拟任务执行延迟
+  max_retries: 3         # 任务最大重试次数
 
-# WMS integration configuration
 wms:
-  host: "192.168.118.16"      # WMS server host
-  port: 8089                   # WMS server port
-  timeout: 30                  # Request timeout in seconds
-  retry_count: 3               # Number of retry attempts
+  host: "192.168.118.16"
+  port: 8089
+  api_key: ""
+  timeout: 30s
 
-# Identity service configuration
-identity:
-  host: "192.168.118.16"      # Identity service host
-  port: 8089                   # Identity service port
-  timeout: 30                  # Request timeout in seconds
+logger:
+  level: info
+  format: json
+  output: stdout
+  max_size: 100
+  max_backups: 3
+  max_age: 7
+  compress: true
 
-# Logging configuration
-logging:
-  level: info                  # Log level: debug, info, warn, error
-  format: json                 # Log format: json, text
-  output: stdout               # Log output: stdout, stderr, file path
+redis:
+  host: localhost
+  port: 6379
+  password: ""
+  db: 0
+  pool_size: 10
 
-# CORS configuration
-cors:
-  allowed_origins:
-    - "*"                      # Allowed origins (use specific domains in production)
-  allowed_methods:
-    - "GET"
-    - "POST"
-    - "PUT"
-    - "DELETE"
-    - "OPTIONS"
-  allowed_headers:
-    - "Origin"
-    - "Content-Type"
-    - "Accept"
-    - "Authorization"
-  allow_credentials: true
-
-# Rate limiting configuration (optional)
-rate_limit:
-  enabled: false               # Enable rate limiting
-  requests_per_minute: 100     # Requests per minute per IP
-  burst: 10                    # Burst size
-
-# Metrics configuration (optional)
-metrics:
-  enabled: false               # Enable metrics endpoint
-  path: "/metrics"             # Metrics endpoint path
-
-# Health check configuration
-health:
-  enabled: true                # Enable health check endpoint
-  path: "/health"              # Health check endpoint path
-
-# TLS/SSL configuration (optional)
-tls:
-  enabled: false               # Enable HTTPS
-  cert_file: ""                # Path to certificate file
-  key_file: ""                 # Path to private key file
-
-# Cache configuration (optional, for future use)
-cache:
-  enabled: false               # Enable caching
-  type: "memory"               # Cache type: memory, redis
-  ttl: 300                     # Default TTL in seconds
-  redis:
-    host: "localhost"
-    port: 6379
-    password: ""
-    db: 0
-
-# File upload configuration
-upload:
-  max_file_size: 10485760     # Maximum file size in bytes (10MB)
-  allowed_extensions:
-    - ".json"
-    - ".csv"
-    - ".xlsx"
-  upload_path: "./uploads"     # Upload directory path
-
-# Backup configuration
-backup:
-  enabled: false               # Enable automatic backups
-  interval: 86400              # Backup interval in seconds (24 hours)
-  retention_days: 30           # Number of days to retain backups
-  backup_path: "./backups"     # Backup directory path
-
-# Development configuration
+# Development overrides
 development:
-  auto_reload: false           # Auto-reload on file changes (development only)
-  debug_routes: false          # Print all routes on startup
-  mock_plc: false              # Use mock PLC for testing
-  mock_wms: false              # Use mock WMS for testing
+  debug_mode: true
+  swagger_enabled: true
+  pprof_enabled: true
+  hot_reload: true
+
+# Production overrides
+production:
+  debug_mode: false
+  swagger_enabled: false
+  pprof_enabled: false
+  hot_reload: false
+
+# Capability & mode configuration
+active_mode: remote
+
+modes:
+  - id: remote
+    name: Remote Production
+    description: Full integration with physical hardware
+    capabilities:
+      trayQueue:
+        enabled: true
+      inventory:
+        enabled: true
+      diagnostics:
+        enabled: true
+      vlmControl:
+        enabled: true
+  - id: debug
+    name: Local Debug
+    description: Use simulator backends for PLC and peripherals
+    capabilities:
+      trayQueue:
+        enabled: true
+        config:
+          simulation: true
+      inventory:
+        enabled: false
+      diagnostics:
+        enabled: true
+        config:
+          simulation: true
+          heartbeatIntervalMs: 5000
+      vlmControl:
+        enabled: true
+        config:
+          simulation: true
+
+capabilities:
+  trayQueue:
+    description: Handle tray queue ingestion and PLC operations
+    supported_modes:
+      - remote
+      - debug
+    config:
+      simulation: false
+  inventory:
+    description: Synchronize instructions with WMS host
+    supported_modes:
+      - remote
+  diagnostics:
+    description: Text display and laser diagnostics
+    supported_modes:
+      - remote
+      - debug
+    config:
+      simulation: false
+      heartbeatIntervalMs: 5000
+  vlmControl:
+    description: VLM operations, assembly, and device orchestration
+    supported_modes:
+      - remote
+      - debug
+    config:
+      simulation: false
+
+customer_capabilities:
+  default:
+    diagnostics:
+      enabled: true
+  demo-tenant:
+    trayQueue:
+      enabled: true
+      config:
+        simulation: false

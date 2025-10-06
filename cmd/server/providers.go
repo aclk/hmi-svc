@@ -1,23 +1,94 @@
 package main
 
 import (
-	"go-backend/internal/infrastructure/http/handlers"
+	"context"
+	"time"
+
+	appservices "go-backend/internal/application/services"
 	"go-backend/internal/infrastructure/http/handler"
+	"go-backend/internal/infrastructure/http/handlers"
 	"go-backend/internal/infrastructure/http/router"
 	"go-backend/internal/shared/types"
 	// "go-backend/internal/application/service" // 暂时禁用
-	machineservice "go-backend/internal/domain/machine/service"
-	warehouseservice "go-backend/internal/domain/warehouse/service"
 	integrationservice "go-backend/internal/domain/integration/service"
+	machineservice "go-backend/internal/domain/machine/service"
+	operatorservice "go-backend/internal/domain/operator/service"
 	systemservice "go-backend/internal/domain/system/service"
 	taskservice "go-backend/internal/domain/task/service"
-	operatorservice "go-backend/internal/domain/operator/service"
+	warehouseservice "go-backend/internal/domain/warehouse/service"
 	workflowservice "go-backend/internal/domain/workflow/service"
 	// orderservice "go-backend/internal/domain/order/service" // 暂时禁用
+
+	// 新的审计模块
+	auditservice "go-backend/internal/domain/audit/service"
+	auditpersistence "go-backend/internal/infrastructure/persistence/audit"
+
+	// PLC模块
+	plcservice "go-backend/internal/domain/plc/service"
+
+	// 多设备通信管理器
+	devicemanager "go-backend/internal/infrastructure/external/device"
+
+	"go-backend/internal/infrastructure/config"
 	"go-backend/internal/infrastructure/container"
 	"go-backend/internal/infrastructure/websocket"
-	"go-backend/internal/infrastructure/config"
+	"gorm.io/gorm"
 )
+
+// ProvideAuditComponents 提供审计组件
+func ProvideAuditComponents(
+	db types.Database,
+	logger types.Logger,
+) (*auditservice.AuditService, *auditservice.AuditQueryService, *auditservice.BufferedLogWriter, *auditservice.InMemoryEventBus) {
+	// 创建repository（暂时使用mock实现）
+	auditRepo := auditpersistence.NewMockOperationLogRepository(logger)
+
+	// 创建事件总线
+	eventBus := auditservice.NewInMemoryEventBus(logger)
+
+	// 创建缓冲日志写入器（缓冲区大小100，刷新间隔5秒）
+	bufferedWriter := auditservice.NewBufferedLogWriter(auditRepo, logger, 100, 5*time.Second)
+
+	// 创建查询服务
+	queryService := auditservice.NewAuditQueryService(auditRepo, logger)
+
+	// 创建审计服务
+	auditService := auditservice.NewAuditService(eventBus, bufferedWriter, auditRepo, logger)
+
+	// 启动日志消费者
+	ctx := context.Background()
+	auditService.StartLogConsumer(ctx, eventBus)
+
+	return auditService, queryService, bufferedWriter, eventBus
+}
+
+// ProvidePLCComponents 提供PLC组件
+func ProvidePLCComponents(
+	db types.Database,
+	logger types.Logger,
+) *plcservice.PLCService {
+	// 使用 types.Database 接口，通过 GORM 适配器
+	plcService := plcservice.NewPLCService(db, logger)
+	return plcService
+}
+
+// ProvideDeviceManager 提供多设备通信管理器
+func ProvideDeviceManager(
+	logger types.Logger,
+) *devicemanager.DeviceManager {
+	// 创建设备管理器配置
+	config := devicemanager.DeviceManagerConfig{
+		HealthCheckInterval: 30 * time.Second,
+		ReconnectInterval:   5 * time.Second,
+		MaxRetries:          3,
+		AutoReconnect:       true,
+	}
+
+	// 创建设备管理器
+	deviceManager := devicemanager.NewDeviceManager(config, logger)
+
+	return deviceManager
+}
 
 // ProvideHandlers 提供处理器列表
 func ProvideHandlers(
@@ -35,21 +106,63 @@ func ProvideHandlers(
 	registry *container.ServiceRegistry,
 	wsHub *websocket.Hub,
 	containerSvc *container.Container,
+	db types.Database,
 	logger types.Logger,
+	configService *appservices.ConfigService,
+	gormDB *gorm.DB,
+	// V2 Application Services
+	authenticationService *appservices.AuthenticationService,
+	userManagementService *appservices.UserManagementService,
+	instructionProcessingService *appservices.InstructionProcessingService,
+	systemConfigService *appservices.SystemConfigService,
+	plcMonitoringService *appservices.PLCMonitoringService,
+	alarmManagementService *appservices.AlarmManagementService,
 ) []types.Handler {
+	// 创建审计组件
+	auditService, queryService, _, _ := ProvideAuditComponents(db, logger)
+
+	// 创建PLC组件
+	plcService := ProvidePLCComponents(db, logger)
+
+	// 创建多设备通信管理器
+	deviceManager := ProvideDeviceManager(logger)
+
+	trayStore, err := appservices.NewGormTrayStore(gormDB)
+	if err != nil {
+		logger.Warn("init tray store failed", err)
+		trayStore = nil
+	}
+	trayCapabilityService := appservices.NewTrayCapabilityService(configService, trayStore)
+	machineCapabilityService := appservices.NewMachineCapabilityService(configService)
+
 	return []types.Handler{
+		handlers.NewConfigHandler(configService, logger),
 		handlers.NewAuthHandler(authService, logger),
-		handlers.NewMachineHandler(machineService, logger),
-		handlers.NewWarehouseHandler(warehouseService, logger),
+		handlers.NewMachineHandler(machineService, logger, configService, machineCapabilityService),
+		handlers.NewWarehouseHandler(warehouseService, logger, configService),
 		handlers.NewIntegrationHandler(integrationService, logger),
 		handlers.NewSystemHandler(containerSvc, logger, wsHub),
 		handlers.NewHealthHandler(registry, logger),
 		handlers.NewWebSocketHandler(wsHub, logger),
+		handlers.NewTrayHandler(logger, configService, trayCapabilityService),
+		// 使用新的审计处理器替换简单的操作日志处理器
+		handlers.NewAuditHandler(queryService, auditService, logger),
+		// PLC数据访问处理器
+		handlers.NewPLCHandler(plcService, logger, configService),
+		// 多设备通信管理处理器
+		handlers.NewMultiDeviceHandler(deviceManager, logger),
 		handler.NewTaskHandler(taskService, logger),
 		// handler.NewInventoryHandler(inventoryService, logger), // 暂时禁用
 		// handler.NewOperatorHandler(operatorService, workloadBalancerService, logger), // 暂时禁用
 		handler.NewWorkflowHandler(workflowService, logger),
 		// handler.NewOrderHandler(orderService, logger), // 暂时禁用
+		// V2 API Handlers
+		handlers.NewAuthV2Handler(authenticationService),
+		handlers.NewUserHandler(userManagementService),
+		handlers.NewInstructionHandler(instructionProcessingService),
+		handlers.NewSystemConfigV2Handler(systemConfigService),
+		handlers.NewPLCMonitoringHandler(plcMonitoringService),
+		handlers.NewAlarmV2Handler(alarmManagementService),
 	}
 }
 

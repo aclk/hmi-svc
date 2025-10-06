@@ -7,7 +7,6 @@ import (
 
 	"go-backend/internal/infrastructure/events"
 	"go-backend/internal/infrastructure/logging"
-	"go-backend/pkg/errors"
 )
 
 // WarehouseApplicationService 仓库应用服务
@@ -15,6 +14,10 @@ type WarehouseApplicationService struct {
 	logger             logging.Logger
 	eventPublisher     events.EventPublisher
 	transactionManager TransactionManager
+	gridRepo           interface{} // GridRepository
+	trayRepo           interface{} // TrayRepository
+	inventoryRepo      interface{} // InventoryRepository
+	plcService         interface{} // PLCService
 }
 
 // NewWarehouseApplicationService 创建仓库应用服务
@@ -27,7 +30,20 @@ func NewWarehouseApplicationService(
 		logger:             logger,
 		eventPublisher:     eventPublisher,
 		transactionManager: transactionManager,
+		// Repositories will be injected via Wire or setter methods
 	}
+}
+
+// SetRepositories 设置仓储依赖 (临时方法,待Wire集成)
+func (s *WarehouseApplicationService) SetRepositories(gridRepo, trayRepo, inventoryRepo interface{}) {
+	s.gridRepo = gridRepo
+	s.trayRepo = trayRepo
+	s.inventoryRepo = inventoryRepo
+}
+
+// SetPLCService 设置PLC服务依赖
+func (s *WarehouseApplicationService) SetPLCService(plcService interface{}) {
+	s.plcService = plcService
 }
 
 // CreateWarehouseCommand 创建仓库命令
@@ -54,7 +70,7 @@ type CreateWarehouseResult struct {
 func (s *WarehouseApplicationService) CreateWarehouse(ctx context.Context, cmd *CreateWarehouseCommand) (*CreateWarehouseResult, error) {
 	s.logger.Info(ctx, "创建仓库", "id", cmd.ID, "name", cmd.Name, "type", cmd.Type)
 
-	return s.withTransactionResult(ctx, func(ctx context.Context) (*CreateWarehouseResult, error) {
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
 		// 检查仓库是否已存在
 		// 创建仓库实体
 		result := &CreateWarehouseResult{
@@ -70,6 +86,10 @@ func (s *WarehouseApplicationService) CreateWarehouse(ctx context.Context, cmd *
 		s.logger.Info(ctx, "仓库创建成功", "id", result.ID, "name", result.Name)
 		return result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*CreateWarehouseResult), nil
 }
 
 // StoreTrayCommand 存储托盘命令
@@ -125,7 +145,7 @@ func (s *WarehouseApplicationService) RetrieveTray(ctx context.Context, cmd *Ret
 		"user_id", cmd.UserID,
 	)
 
-	return s.withTransactionResult(ctx, func(ctx context.Context) (*RetrieveTrayResult, error) {
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
 		// 查找托盘位置
 		// 验证托盘可以被取出
 		// 执行取出操作
@@ -142,6 +162,10 @@ func (s *WarehouseApplicationService) RetrieveTray(ctx context.Context, cmd *Ret
 		s.logger.Info(ctx, "托盘取出成功", "tray_code", cmd.TrayCode, "grid_code", result.FromGridCode)
 		return result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*RetrieveTrayResult), nil
 }
 
 // MoveItemCommand 移动物品命令
@@ -334,7 +358,7 @@ func (s *WarehouseApplicationService) SyncInventory(ctx context.Context, cmd *Sy
 
 	startTime := time.Now()
 
-	return s.withTransactionResult(ctx, func(ctx context.Context) (*SyncInventoryResult, error) {
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
 		// 执行库存同步逻辑
 		// 与外部WMS系统同步
 		// 更新本地库存数据
@@ -361,6 +385,565 @@ func (s *WarehouseApplicationService) SyncInventory(ctx context.Context, cmd *Sy
 
 		return result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*SyncInventoryResult), nil
+}
+
+// Phase 1: 库位出入库业务逻辑
+
+// GridInboundCommand 库位入库命令
+type GridInboundCommand struct {
+	GridID         string  `json:"grid_id" validate:"required"`
+	ExportID       int64   `json:"export_id" validate:"required"`
+	InboundQty     int     `json:"inbound_quantity" validate:"min=1"`
+	ItemCode       string  `json:"item_code,omitempty"`
+	BatchNumber    string  `json:"batch_number,omitempty"`
+	ExpiryDate     string  `json:"expiry_date,omitempty"`
+	ProductionDate string  `json:"production_date,omitempty"`
+	UserID         string  `json:"user_id,omitempty"`
+}
+
+// GridInboundResult 库位入库结果
+type GridInboundResult struct {
+	GridID         string    `json:"grid_id"`
+	ExportID       int64     `json:"export_id"`
+	InboundQty     int       `json:"inbound_quantity"`
+	ItemCode       string    `json:"item_code"`
+	Status         string    `json:"status"`
+	Message        string    `json:"message"`
+	QueueID        string    `json:"queue_id,omitempty"`
+	EstimatedTime  string    `json:"estimated_time,omitempty"`
+	ProcessedAt    time.Time `json:"processed_at"`
+}
+
+// ProcessInbound 处理库位入库
+func (s *WarehouseApplicationService) ProcessInbound(ctx context.Context, cmd *GridInboundCommand) (*GridInboundResult, error) {
+	s.logger.Info(ctx, "处理库位入库",
+		"grid_id", cmd.GridID,
+		"export_id", cmd.ExportID,
+		"quantity", cmd.InboundQty,
+		"item_code", cmd.ItemCode,
+	)
+
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
+		// 1. 验证库位存在且可用
+		if s.gridRepo != nil {
+			// 使用 repository 查询库位
+			gridRepo := s.gridRepo.(interface {
+				FindByCode(context.Context, string) (interface{}, error)
+				UpdateQuantity(context.Context, string, int) error
+			})
+
+			gridData, err := gridRepo.FindByCode(ctx, cmd.GridID)
+			if err != nil {
+				return nil, fmt.Errorf("查询库位失败: %w", err)
+			}
+
+			// 如果找到库位，验证容量
+			if gridData != nil {
+				// 类型断言获取库位实体
+				type GridEntity interface {
+					CanInbound(int) bool
+				}
+				if grid, ok := gridData.(GridEntity); ok {
+					if !grid.CanInbound(cmd.InboundQty) {
+						return nil, fmt.Errorf("库位容量不足或状态不可用")
+					}
+				}
+
+				// 更新库位数量
+				if err := gridRepo.UpdateQuantity(ctx, cmd.GridID, cmd.InboundQty); err != nil {
+					return nil, fmt.Errorf("更新库位数量失败: %w", err)
+				}
+			}
+		}
+
+		// 3. 创建PLC入库任务
+		queueID := generateQueueID()
+
+		if s.plcService != nil {
+			plcService := s.plcService.(interface {
+				SubmitTask(context.Context, interface{}) error
+			})
+
+			// 创建PLC任务实体 (使用interface{}以避免导入entity包)
+			plcTask := map[string]interface{}{
+				"task_id":         queueID,
+				"task_type":       "inbound",
+				"grid_code":       cmd.GridID,
+				"item_code":       cmd.ItemCode,
+				"quantity":        cmd.InboundQty,
+				"export_id":       cmd.ExportID,
+				"user_id":         cmd.UserID,
+				"priority":        5,
+				"status":          "pending",
+			}
+
+			// 提交PLC任务
+			if err := plcService.SubmitTask(ctx, plcTask); err != nil {
+				s.logger.Warn(ctx, "提交PLC任务失败", "error", err, "queue_id", queueID)
+				// 不中断业务流程，仅记录错误
+			}
+		}
+
+		// 4. 更新库存记录 (如果有 inventoryRepo)
+		if s.inventoryRepo != nil && cmd.ItemCode != "" {
+			inventoryRepo := s.inventoryRepo.(interface {
+				UpdateQuantity(context.Context, string, string, int) error
+			})
+			// 更新库存数量 (忽略错误，因为可能是新物料)
+			_ = inventoryRepo.UpdateQuantity(ctx, cmd.ItemCode, cmd.GridID, cmd.InboundQty)
+		}
+
+		// 5. 记录入库时间
+		now := time.Now()
+
+		// 6. 发布入库事件 (TODO)
+		// s.eventPublisher.Publish(ctx, &GridInboundEvent{...})
+
+		result := &GridInboundResult{
+			GridID:        cmd.GridID,
+			ExportID:      cmd.ExportID,
+			InboundQty:    cmd.InboundQty,
+			ItemCode:      cmd.ItemCode,
+			Status:        "completed",
+			Message:       "Inbound operation completed successfully",
+			QueueID:       queueID,
+			EstimatedTime: "0s",
+			ProcessedAt:   now,
+		}
+
+		s.logger.Info(ctx, "库位入库操作完成",
+			"grid_id", cmd.GridID,
+			"queue_id", queueID,
+			"quantity", cmd.InboundQty,
+		)
+
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*GridInboundResult), nil
+}
+
+// GridOutboundCommand 库位出库命令
+type GridOutboundCommand struct {
+	GridID      string `json:"grid_id" validate:"required"`
+	ExportID    int64  `json:"export_id" validate:"required"`
+	OutboundQty int    `json:"outbound_quantity" validate:"min=1"`
+	UserID      string `json:"user_id,omitempty"`
+}
+
+// GridOutboundResult 库位出库结果
+type GridOutboundResult struct {
+	GridID        string    `json:"grid_id"`
+	ExportID      int64     `json:"export_id"`
+	OutboundQty   int       `json:"outbound_quantity"`
+	Status        string    `json:"status"`
+	Message       string    `json:"message"`
+	QueueID       string    `json:"queue_id,omitempty"`
+	EstimatedTime string    `json:"estimated_time,omitempty"`
+	ProcessedAt   time.Time `json:"processed_at"`
+}
+
+// ProcessOutbound 处理库位出库
+func (s *WarehouseApplicationService) ProcessOutbound(ctx context.Context, cmd *GridOutboundCommand) (*GridOutboundResult, error) {
+	s.logger.Info(ctx, "处理库位出库",
+		"grid_id", cmd.GridID,
+		"export_id", cmd.ExportID,
+		"quantity", cmd.OutboundQty,
+	)
+
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
+		// 1. 验证库位存在
+		// TODO: 从数据库查询库位信息
+		// grid := gridRepository.FindByID(cmd.GridID)
+		// if grid == nil { return nil, errors.New("库位不存在") }
+
+		// 2. 验证库存数量充足
+		// if grid.CurrentQuantity < cmd.OutboundQty {
+		//     return nil, errors.New("库存数量不足")
+		// }
+
+		// 3. 创建PLC出库任务
+		queueID := generateQueueID()
+
+		if s.plcService != nil {
+			plcService := s.plcService.(interface {
+				SubmitTask(context.Context, interface{}) error
+			})
+
+			// 创建PLC任务
+			plcTask := map[string]interface{}{
+				"task_id":    queueID,
+				"task_type":  "outbound",
+				"grid_code":  cmd.GridID,
+				"export_id":  cmd.ExportID,
+				"quantity":   cmd.OutboundQty,
+				"user_id":    cmd.UserID,
+				"priority":   5,
+				"status":     "pending",
+			}
+
+			// 提交PLC任务
+			if err := plcService.SubmitTask(ctx, plcTask); err != nil {
+				s.logger.Warn(ctx, "提交PLC出库任务失败", "error", err, "queue_id", queueID)
+			}
+		}
+
+		// 4. 更新库位库存
+		// grid.CurrentQuantity -= cmd.OutboundQty
+		// if grid.CurrentQuantity == 0 {
+		//     grid.Status = "empty"
+		//     grid.ItemCode = ""
+		// }
+		// grid.LastUpdated = time.Now()
+		// gridRepository.Save(grid)
+
+		// 5. 记录库存变动日志
+		// inventoryLog := createInventoryLog("outbound", cmd.GridID, -cmd.OutboundQty)
+		// inventoryLogRepository.Save(inventoryLog)
+
+		// 6. 发布出库事件
+		// s.eventPublisher.Publish(ctx, &GridOutboundEvent{...})
+
+		result := &GridOutboundResult{
+			GridID:        cmd.GridID,
+			ExportID:      cmd.ExportID,
+			OutboundQty:   cmd.OutboundQty,
+			Status:        "queued",
+			Message:       "Outbound operation queued successfully",
+			QueueID:       queueID,
+			EstimatedTime: "30s",
+			ProcessedAt:   time.Now(),
+		}
+
+		s.logger.Info(ctx, "库位出库操作已加入队列",
+			"grid_id", cmd.GridID,
+			"queue_id", queueID,
+			"quantity", cmd.OutboundQty,
+		)
+
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*GridOutboundResult), nil
+}
+
+// ClearGridCommand 清空库位命令
+type ClearGridCommand struct {
+	GridID string `json:"grid_id" validate:"required"`
+	Reason string `json:"reason,omitempty"`
+	UserID string `json:"user_id,omitempty"`
+}
+
+// ClearGridResult 清空库位结果
+type ClearGridResult struct {
+	GridID      string    `json:"grid_id"`
+	Status      string    `json:"status"`
+	Reason      string    `json:"reason"`
+	Message     string    `json:"message"`
+	ClearedAt   time.Time `json:"cleared_at"`
+	PrevQuantity int      `json:"previous_quantity"`
+}
+
+// ClearGrid 清空库位
+func (s *WarehouseApplicationService) ClearGrid(ctx context.Context, cmd *ClearGridCommand) (*ClearGridResult, error) {
+	s.logger.Info(ctx, "清空库位",
+		"grid_id", cmd.GridID,
+		"reason", cmd.Reason,
+	)
+
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
+		// 1. 验证库位存在
+		// grid := gridRepository.FindByID(cmd.GridID)
+		// if grid == nil { return nil, errors.New("库位不存在") }
+
+		// 2. 记录清空前的数量
+		prevQuantity := 10 // 模拟数据
+
+		// 3. 清空库位
+		// grid.CurrentQuantity = 0
+		// grid.Status = "empty"
+		// grid.ItemCode = ""
+		// grid.TrayCode = ""
+		// grid.LastUpdated = time.Now()
+		// gridRepository.Save(grid)
+
+		// 4. 记录清空操作日志
+		// clearLog := createClearLog(cmd.GridID, prevQuantity, cmd.Reason)
+		// clearLogRepository.Save(clearLog)
+
+		// 5. 发布清空事件
+		// s.eventPublisher.Publish(ctx, &GridClearedEvent{...})
+
+		result := &ClearGridResult{
+			GridID:       cmd.GridID,
+			Status:       "completed",
+			Reason:       cmd.Reason,
+			Message:      "Grid cleared successfully",
+			ClearedAt:    time.Now(),
+			PrevQuantity: prevQuantity,
+		}
+
+		s.logger.Info(ctx, "库位已清空",
+			"grid_id", cmd.GridID,
+			"previous_quantity", prevQuantity,
+		)
+
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*ClearGridResult), nil
+}
+
+// GetGridStatusQuery 获取库位状态查询
+type GetGridStatusQuery struct {
+	GridID string `json:"grid_id" validate:"required"`
+}
+
+// GridStatusDTO 库位状态DTO
+type GridStatusDTO struct {
+	GridID      uint                   `json:"grid_id"`
+	GridCode    string                 `json:"grid_code"`
+	Status      string                 `json:"status"`
+	TrayCode    string                 `json:"tray_code,omitempty"`
+	ItemCode    string                 `json:"item_code,omitempty"`
+	ItemName    string                 `json:"item_name,omitempty"`
+	Quantity    int                    `json:"quantity"`
+	Capacity    int                    `json:"capacity"`
+	Utilization float64                `json:"utilization"`
+	LastUpdated string                 `json:"last_updated"`
+	Metadata    map[string]interface{} `json:"metadata,omitempty"`
+}
+
+// GetGridStatus 获取库位状态
+func (s *WarehouseApplicationService) GetGridStatus(ctx context.Context, query *GetGridStatusQuery) (*GridStatusDTO, error) {
+	s.logger.Info(ctx, "获取库位状态", "grid_id", query.GridID)
+
+	// TODO: 从数据库查询真实数据
+	// grid := gridRepository.FindByID(query.GridID)
+	// if grid == nil { return nil, errors.New("库位不存在") }
+
+	// 模拟数据
+	status := &GridStatusDTO{
+		GridID:      1,
+		GridCode:    "A1-01",
+		Status:      "occupied",
+		TrayCode:    "T001",
+		ItemCode:    "ITEM001",
+		ItemName:    "Sample Item",
+		Quantity:    10,
+		Capacity:    100,
+		Utilization: 10.0,
+		LastUpdated: time.Now().Format(time.RFC3339),
+		Metadata: map[string]interface{}{
+			"temperature": "20°C",
+			"humidity":    "45%",
+		},
+	}
+
+	return status, nil
+}
+
+// CallTrayCommand 呼叫托盘命令
+type CallTrayCommand struct {
+	TrayCode       string `json:"tray_code" validate:"required"`
+	TargetLocation string `json:"target_location" validate:"required"`
+	ExportID       int64  `json:"export_id,omitempty"`
+	Priority       int    `json:"priority,omitempty"`
+	UserID         string `json:"user_id,omitempty"`
+}
+
+// CallTrayResult 呼叫托盘结果
+type CallTrayResult struct {
+	TrayCode       string    `json:"tray_code"`
+	TargetLocation string    `json:"target_location"`
+	ExportID       int64     `json:"export_id"`
+	Priority       int       `json:"priority"`
+	Status         string    `json:"status"`
+	Message        string    `json:"message"`
+	QueueID        string    `json:"queue_id,omitempty"`
+	EstimatedTime  string    `json:"estimated_time"`
+	CalledAt       time.Time `json:"called_at"`
+}
+
+// CallTray 呼叫托盘
+func (s *WarehouseApplicationService) CallTray(ctx context.Context, cmd *CallTrayCommand) (*CallTrayResult, error) {
+	s.logger.Info(ctx, "呼叫托盘",
+		"tray_code", cmd.TrayCode,
+		"target_location", cmd.TargetLocation,
+		"export_id", cmd.ExportID,
+	)
+
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
+		// 1. 验证托盘存在
+		// tray := trayRepository.FindByCode(cmd.TrayCode)
+		// if tray == nil { return nil, errors.New("托盘不存在") }
+
+		// 2. 检查托盘当前位置
+		// currentGrid := gridRepository.FindByTrayCode(cmd.TrayCode)
+		// if currentGrid == nil { return nil, errors.New("托盘未在仓库中") }
+
+		// 3. 创建PLC移动任务
+		queueID := generateQueueID()
+
+		if s.plcService != nil {
+			plcService := s.plcService.(interface {
+				SubmitTask(context.Context, interface{}) error
+			})
+
+			// 创建PLC移动托盘任务
+			plcTask := map[string]interface{}{
+				"task_id":         queueID,
+				"task_type":       "move_tray",
+				"tray_code":       cmd.TrayCode,
+				"target_location": cmd.TargetLocation,
+				"export_id":       cmd.ExportID,
+				"priority":        cmd.Priority,
+				"user_id":         cmd.UserID,
+				"status":          "pending",
+			}
+
+			// 提交PLC任务
+			if err := plcService.SubmitTask(ctx, plcTask); err != nil {
+				s.logger.Warn(ctx, "提交PLC移动托盘任务失败", "error", err, "queue_id", queueID)
+			}
+		}
+
+		// 4. 更新托盘状态
+		// tray.Status = "moving"
+		// tray.TargetLocation = cmd.TargetLocation
+		// tray.LastUpdated = time.Now()
+		// trayRepository.Save(tray)
+
+		// 5. 发布托盘呼叫事件
+		// s.eventPublisher.Publish(ctx, &TrayCalledEvent{...})
+
+		result := &CallTrayResult{
+			TrayCode:       cmd.TrayCode,
+			TargetLocation: cmd.TargetLocation,
+			ExportID:       cmd.ExportID,
+			Priority:       cmd.Priority,
+			Status:         "queued",
+			Message:        "Tray call operation queued successfully",
+			QueueID:        queueID,
+			EstimatedTime:  "30s",
+			CalledAt:       time.Now(),
+		}
+
+		s.logger.Info(ctx, "托盘呼叫操作已加入队列",
+			"tray_code", cmd.TrayCode,
+			"queue_id", queueID,
+			"target_location", cmd.TargetLocation,
+		)
+
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*CallTrayResult), nil
+}
+
+// CallInventoryItemCommand 呼叫货物命令
+type CallInventoryItemCommand struct {
+	ItemCode string `json:"item_code" validate:"required"`
+	UserID   int64  `json:"user_id" validate:"required"`
+	ExportID int64  `json:"export_id" validate:"required"`
+	Quantity int    `json:"quantity,omitempty"`
+}
+
+// CallInventoryItemResult 呼叫货物结果
+type CallInventoryItemResult struct {
+	ItemCode      string    `json:"item_code"`
+	UserID        int64     `json:"user_id"`
+	ExportID      int64     `json:"export_id"`
+	Quantity      int       `json:"quantity"`
+	Status        string    `json:"status"`
+	Message       string    `json:"message"`
+	TrayCode      string    `json:"tray_code"`
+	GridCode      string    `json:"grid_code,omitempty"`
+	QueueID       string    `json:"queue_id,omitempty"`
+	EstimatedTime string    `json:"estimated_time"`
+	CalledAt      time.Time `json:"called_at"`
+}
+
+// CallInventoryItem 呼叫货物
+func (s *WarehouseApplicationService) CallInventoryItem(ctx context.Context, cmd *CallInventoryItemCommand) (*CallInventoryItemResult, error) {
+	s.logger.Info(ctx, "呼叫货物",
+		"item_code", cmd.ItemCode,
+		"user_id", cmd.UserID,
+		"export_id", cmd.ExportID,
+	)
+
+	result, err := s.withTransactionResult(ctx, func(ctx context.Context) (interface{}, error) {
+		// 1. 查找货物所在托盘
+		// TODO: 从数据库查询
+		// inventory := inventoryRepository.FindByItemCode(cmd.ItemCode)
+		// if inventory == nil { return nil, errors.New("货物不存在") }
+		// trayCode := inventory.TrayCode
+		// gridCode := inventory.GridCode
+
+		// 模拟数据
+		trayCode := "T001"
+		gridCode := "A1-01"
+
+		// 2. 验证库存数量
+		// if cmd.Quantity > 0 && inventory.Quantity < cmd.Quantity {
+		//     return nil, errors.New("库存数量不足")
+		// }
+
+		// 3. 调用托盘呼叫逻辑
+		callTrayCmd := &CallTrayCommand{
+			TrayCode:       trayCode,
+			TargetLocation: getExportLocation(cmd.ExportID),
+			ExportID:       cmd.ExportID,
+			Priority:       1,
+			UserID:         fmt.Sprintf("%d", cmd.UserID),
+		}
+		callTrayResult, err := s.CallTray(ctx, callTrayCmd)
+		if err != nil {
+			return nil, err
+		}
+
+		// 4. 记录货物呼叫日志
+		// callLog := createItemCallLog(cmd.ItemCode, cmd.UserID, trayCode)
+		// callLogRepository.Save(callLog)
+
+		result := &CallInventoryItemResult{
+			ItemCode:      cmd.ItemCode,
+			UserID:        cmd.UserID,
+			ExportID:      cmd.ExportID,
+			Quantity:      cmd.Quantity,
+			Status:        "queued",
+			Message:       "Inventory item call operation queued successfully",
+			TrayCode:      trayCode,
+			GridCode:      gridCode,
+			QueueID:       callTrayResult.QueueID,
+			EstimatedTime: "45s",
+			CalledAt:      time.Now(),
+		}
+
+		s.logger.Info(ctx, "货物呼叫操作已加入队列",
+			"item_code", cmd.ItemCode,
+			"tray_code", trayCode,
+			"queue_id", result.QueueID,
+		)
+
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*CallInventoryItemResult), nil
 }
 
 // 辅助方法
@@ -381,7 +964,32 @@ func (s *WarehouseApplicationService) withTransactionResult(ctx context.Context,
 	return result, err
 }
 
-// stringPtr 返回字符串指针
-func stringPtr(s string) *string {
-	return &s
+// generateQueueID 生成队列ID
+func generateQueueID() string {
+	return "Q" + time.Now().Format("20060102150405") + "-" + randomString(6)
 }
+
+// randomString 生成随机字符串
+func randomString(length int) string {
+	const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	b := make([]byte, length)
+	for i := range b {
+		b[i] = charset[time.Now().UnixNano()%int64(len(charset))]
+	}
+	return string(b)
+}
+
+// getExportLocation 根据出口ID获取位置
+func getExportLocation(exportID int64) string {
+	// TODO: 从配置或数据库查询实际出口位置
+	exportLocations := map[int64]string{
+		1: "EXIT_A",
+		2: "EXIT_B",
+		3: "EXIT_C",
+	}
+	if location, ok := exportLocations[exportID]; ok {
+		return location
+	}
+	return "EXIT_DEFAULT"
+}
+

@@ -11,13 +11,13 @@ import (
 	"go-backend/internal/application/services"
 	"go-backend/internal/domain/auth/service"
 	"go-backend/internal/domain/integration/service"
-	service4 "go-backend/internal/domain/inventory/service"
+	service5 "go-backend/internal/domain/inventory/service"
 	"go-backend/internal/domain/machine/service"
-	service2 "go-backend/internal/domain/operator/service"
+	service3 "go-backend/internal/domain/operator/service"
 	"go-backend/internal/domain/system/service"
-	"go-backend/internal/domain/task/service"
+	service2 "go-backend/internal/domain/task/service"
 	"go-backend/internal/domain/warehouse/service"
-	service3 "go-backend/internal/domain/workflow/service"
+	service4 "go-backend/internal/domain/workflow/service"
 	"go-backend/internal/infrastructure/config"
 	"go-backend/internal/infrastructure/container"
 	"go-backend/internal/infrastructure/database"
@@ -26,17 +26,14 @@ import (
 	"go-backend/internal/infrastructure/websocket"
 	"go-backend/internal/shared/types"
 	"go-backend/pkg/logger"
-	"go-backend/pkg/validator"
 )
 
 // Injectors from wire.go:
 
 // InitializeApplication 初始化应用程序
 func InitializeApplication() (*Application, error) {
-	appConfig, err := config.NewConfig()
-	if err != nil {
-		return nil, err
-	}
+	appConfig := config.NewConfig()
+	typesConfig := ProvideConfig(appConfig)
 	configConfig := ProvideRawConfig(appConfig)
 	databaseDatabase, err := database.NewDatabase(configConfig)
 	if err != nil {
@@ -44,26 +41,43 @@ func InitializeApplication() (*Application, error) {
 	}
 	typesDatabase := ProvideDatabase(databaseDatabase)
 	typesLogger := logger.NewLogger()
-	typesConfig := ProvideConfig(appConfig)
 	authserviceService := authservice.NewAuthService(typesDatabase, typesLogger, typesConfig)
 	authService := authservice.NewAuthServiceAdapter(authserviceService)
 	machineserviceService := machineservice.NewMachineService(typesDatabase, typesLogger, typesConfig)
-	warehouseserviceService := warehouseservice.NewWarehouseService(typesDatabase, typesLogger, typesConfig)
+	serviceService := service.NewWarehouseService(typesDatabase, typesLogger, typesConfig)
 	integrationserviceService := integrationservice.NewIntegrationService(typesDatabase, typesLogger, typesConfig)
 	systemserviceService := systemservice.NewSystemService(typesDatabase, typesLogger, typesConfig)
 	db := ProvideGormDB(databaseDatabase)
 	taskRepository := persistence.NewTaskRepository(db)
 	eventBus := ProvideEventBus()
-	taskService := service.NewTaskService(taskRepository, typesLogger, eventBus)
-	operatorService := service2.NewOperatorService()
-	workloadBalancerService := service2.NewWorkloadBalancerService()
-	workflowService := service3.NewWorkflowService()
+	taskService := service2.NewTaskService(taskRepository, typesLogger, eventBus)
+	operatorService := service3.NewOperatorService()
+	workloadBalancerService := service3.NewWorkloadBalancerService()
+	workflowService := service4.NewWorkflowService()
 	containerContainer := container.NewContainer()
 	serviceRegistry := container.NewServiceRegistry(containerContainer)
 	hub := websocket.NewHub()
-	v := ProvideHandlers(authService, machineserviceService, warehouseserviceService, integrationserviceService, systemserviceService, taskService, operatorService, workloadBalancerService, workflowService, serviceRegistry, hub, containerContainer, typesLogger)
+	configService := services.NewConfigService(appConfig)
+	eventPublisher := ProvideEventPublisher(typesLogger)
+	userRepository := ProvideUserRepository(db)
+	userSessionRepository := ProvideUserSessionRepository(db)
+	operationLogRepository := ProvideOperationLogRepository(db)
+	authenticationService := ProvideAuthenticationService(typesLogger, eventPublisher, userRepository, userSessionRepository, operationLogRepository)
+	userTrayPermissionRepository := ProvideUserTrayPermissionRepository(db)
+	userManagementService := ProvideUserManagementService(typesLogger, eventPublisher, userRepository, userTrayPermissionRepository, operationLogRepository)
+	hostInstructionRepository := ProvideHostInstructionRepository(db)
+	plcTaskRepository := ProvidePLCTaskRepository(db)
+	plcService := ProvideWarehousePLCService(plcTaskRepository)
+	instructionProcessingService := ProvideInstructionProcessingService(typesLogger, eventPublisher, hostInstructionRepository, plcService)
+	systemSettingRepository := ProvideSystemSettingRepository(db)
+	systemConfigService := ProvideSystemConfigService(typesLogger, eventPublisher, systemSettingRepository, operationLogRepository)
+	plcTagRepository := ProvidePLCTagRepository(db)
+	plcMonitoringService := ProvidePLCMonitoringService(typesLogger, eventPublisher, plcTagRepository, operationLogRepository)
+	systemAlarmRepository := ProvideSystemAlarmRepository(db)
+	alarmManagementService := ProvideAlarmManagementService(typesLogger, eventPublisher, systemAlarmRepository, operationLogRepository)
+	v := ProvideHandlers(authService, machineserviceService, serviceService, integrationserviceService, systemserviceService, taskService, operatorService, workloadBalancerService, workflowService, serviceRegistry, hub, containerContainer, typesDatabase, typesLogger, configService, db, authenticationService, userManagementService, instructionProcessingService, systemConfigService, plcMonitoringService, alarmManagementService)
 	router := ProvideRouter(v, appConfig, typesLogger)
-	application := NewApplication(appConfig, router, serviceRegistry, typesLogger)
+	application := NewApplication(typesConfig, router, serviceRegistry, typesLogger)
 	return application, nil
 }
 
@@ -76,14 +90,39 @@ var ConfigSet = wire.NewSet(config.NewConfig, ProvideConfig,
 
 // 基础设施提供者集合
 var InfrastructureSet = wire.NewSet(database.NewDatabase, ProvideDatabase,
-	ProvideGormDB, persistence.NewTaskRepository, ProvideEventBus, logger.NewLogger, validator.NewValidator, container.NewContainer, container.NewServiceRegistry,
+	ProvideGormDB, persistence.NewTaskRepository, ProvideEventBus, logger.NewLogger, container.NewContainer, container.NewServiceRegistry,
+)
+
+// Repository提供者集合
+var RepositorySet = wire.NewSet(
+	ProvideUserRepository,
+	ProvideUserSessionRepository,
+	ProvideUserTrayPermissionRepository,
+	ProvideSystemSettingRepository,
+	ProvideOperationLogRepository,
+	ProvideDictionaryRepository,
+	ProvideDictionaryItemRepository,
+	ProvideHostInstructionRepository,
+	ProvideWMSItemRepository,
+	ProvidePLCTagRepository,
+	ProvideSystemAlarmRepository,
+	ProvidePLCTaskRepository,
+)
+
+// 应用服务提供者集合
+var ApplicationServiceSet = wire.NewSet(
+	ProvideEventPublisher,
+	ProvideAuthenticationService,
+	ProvideUserManagementService,
+	ProvideInstructionProcessingService,
+	ProvideSystemConfigService,
+	ProvidePLCMonitoringService,
+	ProvideAlarmManagementService,
+	ProvideWarehousePLCService,
 )
 
 // 领域服务提供者集合
-var DomainServiceSet = wire.NewSet(authservice.NewAuthService, authservice.NewAuthServiceAdapter, machineservice.NewMachineService, warehouseservice.NewWarehouseService, integrationservice.NewIntegrationService, systemservice.NewSystemService, service.NewTaskService, service4.NewAllocationService, service2.NewOperatorService, service2.NewWorkloadBalancerService, service3.NewWorkflowService)
-
-// 应用服务提供者集合
-var ApplicationServiceSet = wire.NewSet(services.NewCommandBus, services.NewQueryBus, services.NewEventBus)
+var DomainServiceSet = wire.NewSet(authservice.NewAuthService, authservice.NewAuthServiceAdapter, machineservice.NewMachineService, service.NewWarehouseService, integrationservice.NewIntegrationService, systemservice.NewSystemService, service2.NewTaskService, service5.NewAllocationService, service3.NewOperatorService, service3.NewWorkloadBalancerService, service4.NewWorkflowService, services.NewConfigService)
 
 // HTTP处理器提供者集合
 var HandlerSet = wire.NewSet(websocket.NewHub, ProvideHandlers)
@@ -97,8 +136,9 @@ var RouterSet = wire.NewSet(
 var AppSet = wire.NewSet(
 	ConfigSet,
 	InfrastructureSet,
-	DomainServiceSet,
+	RepositorySet,
 	ApplicationServiceSet,
+	DomainServiceSet,
 	HandlerSet,
 	RouterSet,
 	NewApplication,
@@ -106,14 +146,14 @@ var AppSet = wire.NewSet(
 
 // Application 应用程序结构
 type Application struct {
-	Config   *config.AppConfig
+	Config   types.Config
 	Router   *router.Router
 	Registry *container.ServiceRegistry
 	Logger   types.Logger
 }
 
 // NewApplication 创建新的应用程序实例
-func NewApplication(config2 *config.AppConfig, router2 *router.Router,
+func NewApplication(config2 types.Config, router2 *router.Router,
 	registry *container.ServiceRegistry, logger2 types.Logger,
 
 ) *Application {

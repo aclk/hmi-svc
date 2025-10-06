@@ -8,7 +8,6 @@ import (
 	"go-backend/internal/infrastructure/events"
 	"go-backend/internal/infrastructure/logging"
 	"go-backend/pkg/errors"
-	"go-backend/pkg/response"
 )
 
 // UserApplicationService 用户应用服务
@@ -60,7 +59,7 @@ func (s *UserApplicationService) AuthenticateUser(ctx context.Context, cmd *Auth
 
 	// 示例认证逻辑（需要与实际领域层集成）
 	if cmd.Username == "" || cmd.Password == "" {
-		return nil, errors.NewValidationError("用户名和密码不能为空", nil)
+		return nil, errors.New(errors.CodeInvalidParameter, "用户名和密码不能为空")
 	}
 
 	// 模拟认证成功
@@ -78,8 +77,8 @@ func (s *UserApplicationService) AuthenticateUser(ctx context.Context, cmd *Auth
 	return result, nil
 }
 
-// CreateUserCommand 创建用户命令
-type CreateUserCommand struct {
+// LegacyCreateUserCommand 创建用户命令（旧版）
+type LegacyCreateUserCommand struct {
 	Username string `json:"username" validate:"required"`
 	Password string `json:"password" validate:"required,min=6"`
 	Email    string `json:"email" validate:"required,email"`
@@ -98,10 +97,10 @@ type CreateUserResult struct {
 }
 
 // CreateUser 创建用户
-func (s *UserApplicationService) CreateUser(ctx context.Context, cmd *CreateUserCommand) (*CreateUserResult, error) {
+func (s *UserApplicationService) CreateUser(ctx context.Context, cmd *LegacyCreateUserCommand) (*CreateUserResult, error) {
 	s.logger.Info(ctx, "创建用户", "username", cmd.Username, "role", cmd.Role)
 
-	return s.withTransaction(ctx, func(ctx context.Context) (*CreateUserResult, error) {
+	return s.withTransactionResult(ctx, func(ctx context.Context) (*CreateUserResult, error) {
 		// 检查用户名是否已存在
 		// 这里需要调用领域层的用户仓储
 
@@ -178,8 +177,8 @@ func (s *UserApplicationService) GetUser(ctx context.Context, query *GetUserQuer
 	return user, nil
 }
 
-// ListUsersQuery 用户列表查询
-type ListUsersQuery struct {
+// LegacyListUsersQuery 用户列表查询（旧版）
+type LegacyListUsersQuery struct {
 	Role     string `json:"role"`
 	Status   string `json:"status"`
 	Page     int    `json:"page" validate:"min=1"`
@@ -198,7 +197,7 @@ type PaginatedUserResult struct {
 }
 
 // ListUsers 获取用户列表
-func (s *UserApplicationService) ListUsers(ctx context.Context, query *ListUsersQuery) (*PaginatedUserResult, error) {
+func (s *UserApplicationService) ListUsers(ctx context.Context, query *LegacyListUsersQuery) (*PaginatedUserResult, error) {
 	// 模拟用户列表
 	users := []*UserDTO{
 		{
@@ -304,7 +303,12 @@ func (s *UserApplicationService) RefreshToken(ctx context.Context, cmd *RefreshT
 }
 
 // withTransaction 在事务中执行操作
-func (s *UserApplicationService) withTransaction(ctx context.Context, fn func(ctx context.Context) (*CreateUserResult, error)) (*CreateUserResult, error) {
+func (s *UserApplicationService) withTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	return s.transactionManager.WithTransaction(ctx, fn)
+}
+
+// withTransactionResult 在事务中执行操作并返回结果
+func (s *UserApplicationService) withTransactionResult(ctx context.Context, fn func(ctx context.Context) (*CreateUserResult, error)) (*CreateUserResult, error) {
 	var result *CreateUserResult
 	err := s.transactionManager.WithTransaction(ctx, func(txCtx context.Context) error {
 		var txErr error

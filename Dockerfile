@@ -1,13 +1,19 @@
 # Multi-stage build for WMS Operator Go Backend
 
-# Build stage
-FROM golang:1.21-alpine AS builder
+# Build stage - using Debian for better CGO compatibility
+FROM golang:1.24-bookworm AS builder
 
 # Set working directory
 WORKDIR /app
 
 # Install build dependencies
-RUN apk add --no-cache git ca-certificates tzdata
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libc6-dev \
+    libsqlite3-dev \
+    ca-certificates \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy go mod files
 COPY go.mod go.sum ./
@@ -18,18 +24,32 @@ RUN go mod download
 # Copy source code
 COPY . .
 
-# Build the application
-RUN CGO_ENABLED=1 GOOS=linux go build -a -installsuffix cgo -ldflags '-extldflags "-static"' -o wms-operator ./cmd/main.go
+# Install Wire for dependency injection
+RUN go install github.com/google/wire/cmd/wire@latest
 
-# Final stage
-FROM alpine:latest
+# Generate Wire code
+RUN wire gen ./cmd/server
+
+# Build the application with proper build path
+RUN CGO_ENABLED=1 GOOS=linux go build \
+    -ldflags '-s -w' \
+    -o wms-operator \
+    ./cmd/server
+
+# Final stage - using Debian slim for CGO compatibility
+FROM debian:bookworm-slim
 
 # Install runtime dependencies
-RUN apk --no-cache add ca-certificates tzdata sqlite
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    tzdata \
+    libsqlite3-0 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
-RUN addgroup -g 1001 -S wms && \
-    adduser -u 1001 -S wms -G wms
+RUN groupadd -g 1001 wms && \
+    useradd -u 1001 -g wms -m wms
 
 # Set working directory
 WORKDIR /app
@@ -55,7 +75,7 @@ EXPOSE 8080
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+    CMD curl -f http://localhost:8080/health || exit 1
 
 # Run the application
 CMD ["./wms-operator"]

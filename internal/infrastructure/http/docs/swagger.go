@@ -1,12 +1,8 @@
 package docs
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
-	"reflect"
-	"sort"
 	"strings"
 	"time"
 
@@ -620,6 +616,9 @@ func GetAPISpec(config SwaggerConfig) gin.HandlerFunc {
 		doc := NewAPIDoc(config)
 		spec := doc.GenerateSpec()
 
-		response.Success(c, spec, "API specification retrieved successfully")
+		response.NewBuilder(c).
+			Data(spec).
+			Message("API specification retrieved successfully").
+			OK()
 	}
 }

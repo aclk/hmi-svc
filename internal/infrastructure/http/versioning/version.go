@@ -239,9 +239,13 @@ func (m *APIVersionManager) checkVersionStatus(c *gin.Context, version string) e
 
 	// 检查是否已下线
 	if versionInfo.Status == "sunset" {
-		response.Gone(c, "API version no longer supported",
-			fmt.Sprintf("Version %s has been sunset. Please upgrade to %s",
-				version, m.getLatestVersion()))
+		response.NewBuilder(c).
+			Error().
+			Code(response.StatusGone).
+			Message("API version no longer supported").
+			AddError("VERSION_SUNSET", fmt.Sprintf("Version %s has been sunset. Please upgrade to %s",
+				version, m.getLatestVersion())).
+			JSON(response.StatusGone)
 		return fmt.Errorf("version sunset")
 	}
 
@@ -249,8 +253,12 @@ func (m *APIVersionManager) checkVersionStatus(c *gin.Context, version string) e
 	if versionInfo.DeprecationInfo != nil {
 		if time.Now().After(versionInfo.DeprecationInfo.SunsetAt) {
 			versionInfo.Status = "sunset"
-			response.Gone(c, "API version no longer supported",
-				versionInfo.DeprecationInfo.WarningMessage)
+			response.NewBuilder(c).
+				Error().
+				Code(response.StatusGone).
+				Message("API version no longer supported").
+				AddError("VERSION_SUNSET", versionInfo.DeprecationInfo.WarningMessage).
+				JSON(response.StatusGone)
 			return fmt.Errorf("version sunset")
 		}
 	}
@@ -359,7 +367,10 @@ func (m *APIVersionManager) getLatestVersion() string {
 // GetVersionInfo 获取版本信息
 func (m *APIVersionManager) GetVersionInfo() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		response.Success(c, m.versions, "API versions retrieved successfully")
+		response.NewBuilder(c).
+			Data(m.versions).
+			Message("API versions retrieved successfully").
+			OK()
 	}
 }
 
@@ -367,7 +378,10 @@ func (m *APIVersionManager) GetVersionInfo() gin.HandlerFunc {
 func (m *APIVersionManager) GetVersionStatus(version string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if versionInfo, exists := m.versions[version]; exists {
-			response.Success(c, versionInfo, "Version information retrieved successfully")
+			response.NewBuilder(c).
+				Data(versionInfo).
+				Message("Version information retrieved successfully").
+				OK()
 		} else {
 			response.NotFound(c, "Version not found")
 		}
@@ -386,7 +400,10 @@ func (m *APIVersionManager) MigrationGuide() gin.HandlerFunc {
 		}
 
 		guide := m.generateMigrationGuide(from, to)
-		response.Success(c, guide, "Migration guide generated successfully")
+		response.NewBuilder(c).
+			Data(guide).
+			Message("Migration guide generated successfully").
+			OK()
 	}
 }
 
@@ -472,7 +489,10 @@ func (m *APIVersionManager) VersionCompatibility() gin.HandlerFunc {
 		}
 
 		compatibility := m.checkCompatibility(clientVersion)
-		response.Success(c, compatibility, "Compatibility check completed")
+		response.NewBuilder(c).
+			Data(compatibility).
+			Message("Compatibility check completed").
+			OK()
 	}
 }
 

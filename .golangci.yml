@@ -1,0 +1,161 @@
+version: 2
+
+run:
+  timeout: 5m
+  go: '1.24'
+  tests: false
+  skip-dirs:
+    - .gocache
+    - build
+    - vendor
+
+linters:
+  enable:
+    # 错误检查
+    - errcheck        # 检查未处理的错误
+    - govet           # Go vet检查
+    - ineffassign     # 检测无效赋值
+    - staticcheck     # 静态分析(包含gosimple功能)
+    - unused          # 检测未使用代码
+
+    # 代码复杂度
+    - gocyclo         # 圈复杂度
+    - gocognit        # 认知复杂度
+    - nestif          # 嵌套if检查
+
+    # 代码风格
+    - misspell        # 拼写检查
+    - revive          # 替代golint
+
+    # 安全检查
+    - gosec           # 安全检查
+
+    # 代码质量
+    - gocritic        # 代码评审
+    - goconst         # 重复字符串常量检查
+    - prealloc        # slice预分配
+    - unconvert       # 不必要的类型转换
+
+    # 资源管理
+    - bodyclose       # HTTP响应体关闭
+    - sqlclosecheck   # SQL连接关闭检查
+    - rowserrcheck    # SQL rows错误检查
+    - noctx           # 检查HTTP请求是否使用context
+
+formatters:
+  enable:
+    - gofmt           # Go代码格式化
+    - goimports       # import排序和格式化
+
+linters-settings:
+  gocyclo:
+    min-complexity: 15
+
+  gocognit:
+    min-complexity: 20
+
+  nestif:
+    min-complexity: 4
+
+  errcheck:
+    check-blank: true
+    check-type-assertions: true
+
+  govet:
+    check-shadowing: true
+    enable-all: true
+
+  revive:
+    rules:
+      - name: exported
+        disabled: false
+      - name: var-naming
+        disabled: false
+      - name: error-return
+        disabled: false
+      - name: error-naming
+        disabled: false
+      - name: if-return
+        disabled: false
+      - name: increment-decrement
+        disabled: false
+      - name: context-as-argument
+        disabled: false
+      - name: context-keys-type
+        disabled: false
+      - name: unused-parameter
+        disabled: true  # 禁用未使用参数检查(接口实现时常见)
+      - name: package-comments
+        disabled: true  # 禁用包注释检查(可选)
+
+  gosec:
+    excludes:
+      - G104  # Audit errors not checked (由errcheck处理)
+      - G304  # File inclusion via variable (配置文件读取需要)
+      - G115  # Integer overflow conversion (在某些场景下是安全的)
+      - G404  # Weak random generator (用于模拟器和非加密场景)
+      - G401  # MD5 hash (用于缓存key生成,非加密用途)
+
+  goconst:
+    min-len: 3
+    min-occurrences: 3
+
+  misspell:
+    locale: US
+
+issues:
+  exclude-rules:
+    # 测试文件排除某些检查
+    - path: _test\.go
+      linters:
+        - errcheck
+        - gosec
+        - gocyclo
+        - gocognit
+
+    # Wire生成的代码排除所有检查
+    - path: cmd/server/wire_gen.go
+      linters:
+        - all
+
+    # Mock文件排除所有检查
+    - path: internal/testing/mocks/
+      linters:
+        - all
+
+    # 模拟器代码可以使用弱随机数
+    - path: internal/infrastructure/simulator/
+      linters:
+        - gosec
+      text: "G404"
+
+    # 缓存中间件的MD5用于生成key,非加密用途
+    - path: internal/infrastructure/http/middleware/cache.go
+      linters:
+        - gosec
+      text: "G401|G501"
+
+    # 未使用的参数常见于接口实现
+    - linters:
+        - revive
+      text: "unused-parameter"
+
+    # 包注释可选
+    - linters:
+        - revive
+      text: "package-comments"
+
+    # 导出常量的注释可选
+    - linters:
+        - revive
+      text: "exported.*should have comment"
+
+  # 不排除默认的问题
+  exclude-use-default: false
+
+  # 最大显示问题数
+  max-issues-per-linter: 50
+  max-same-issues: 3
+
+# Severity设置在golangci-lint v2中通过其他方式处理
+# 通过exclude-rules和issues配置来控制问题严重性

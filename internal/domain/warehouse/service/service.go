@@ -1,4 +1,4 @@
-package warehouseservice
+package service
 
 import (
 	"context"

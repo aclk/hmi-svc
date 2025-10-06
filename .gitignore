@@ -151,3 +151,4 @@ local/
 *.zip
 *.7z
 *.rar
+.gocache/

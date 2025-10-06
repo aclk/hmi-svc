@@ -135,6 +135,7 @@ const (
 	StatusNotFound            = 404
 	StatusMethodNotAllowed    = 405
 	StatusConflict            = 409
+	StatusGone                = 410
 	StatusUnprocessableEntity = 422
 	StatusTooManyRequests     = 429
 	StatusInternalServerError = 500

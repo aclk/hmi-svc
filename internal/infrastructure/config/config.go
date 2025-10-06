@@ -10,13 +10,38 @@ import (
 
 // Config 应用配置结构
 type Config struct {
-	Server   ServerConfig   `mapstructure:"server"`
-	Database DatabaseConfig `mapstructure:"database"`
-	JWT      JWTConfig      `mapstructure:"jwt"`
-	PLC      PLCConfig      `mapstructure:"plc"`
-	WMS      WMSConfig      `mapstructure:"wms"`
-	Logger   LoggerConfig   `mapstructure:"logger"`
-	Redis    RedisConfig    `mapstructure:"redis"`
+	Server               ServerConfig                             `mapstructure:"server"`
+	Database             DatabaseConfig                           `mapstructure:"database"`
+	JWT                  JWTConfig                                `mapstructure:"jwt"`
+	PLC                  PLCConfig                                `mapstructure:"plc"`
+	WMS                  WMSConfig                                `mapstructure:"wms"`
+	Logger               LoggerConfig                             `mapstructure:"logger"`
+	Redis                RedisConfig                              `mapstructure:"redis"`
+	ActiveMode           string                                   `mapstructure:"active_mode"`
+	Modes                []ModeProfile                            `mapstructure:"modes"`
+	Capabilities         map[string]CapabilityDefinition          `mapstructure:"capabilities"`
+	CustomerCapabilities map[string]map[string]CapabilityOverride `mapstructure:"customer_capabilities"`
+}
+
+// ModeProfile describes capability toggles for a given operational mode.
+type ModeProfile struct {
+	ID           string                        `mapstructure:"id" json:"id"`
+	Name         string                        `mapstructure:"name" json:"name"`
+	Description  string                        `mapstructure:"description" json:"description,omitempty"`
+	Capabilities map[string]CapabilityOverride `mapstructure:"capabilities" json:"capabilities"`
+}
+
+// CapabilityDefinition describes a capability's defaults and supported modes.
+type CapabilityDefinition struct {
+	Description    string                 `mapstructure:"description" json:"description,omitempty"`
+	SupportedModes []string               `mapstructure:"supported_modes" json:"supportedModes,omitempty"`
+	Config         map[string]interface{} `mapstructure:"config" json:"config,omitempty"`
+}
+
+// CapabilityOverride captures enablement and configuration overrides.
+type CapabilityOverride struct {
+	Enabled bool                   `mapstructure:"enabled" json:"enabled"`
+	Config  map[string]interface{} `mapstructure:"config" json:"config,omitempty"`
 }
 
 // ServerConfig 服务器配置
@@ -48,26 +73,26 @@ type DatabaseConfig struct {
 
 // JWTConfig JWT配置
 type JWTConfig struct {
-	Secret         string        `mapstructure:"secret"`
-	Expiration     time.Duration `mapstructure:"expiration"`
-	RefreshSecret  string        `mapstructure:"refresh_secret"`
+	Secret            string        `mapstructure:"secret"`
+	Expiration        time.Duration `mapstructure:"expiration"`
+	RefreshSecret     string        `mapstructure:"refresh_secret"`
 	RefreshExpiration time.Duration `mapstructure:"refresh_expiration"`
-	Issuer         string        `mapstructure:"issuer"`
+	Issuer            string        `mapstructure:"issuer"`
 }
 
 // PLCConfig PLC配置
 type PLCConfig struct {
-	IP      string `mapstructure:"ip"`
-	Port    int    `mapstructure:"port"`
-	SlaveID int    `mapstructure:"slave_id"`
+	IP      string        `mapstructure:"ip"`
+	Port    int           `mapstructure:"port"`
+	SlaveID int           `mapstructure:"slave_id"`
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
 // WMSConfig WMS配置
 type WMSConfig struct {
-	Host    string `mapstructure:"host"`
-	Port    int    `mapstructure:"port"`
-	APIKey  string `mapstructure:"api_key"`
+	Host    string        `mapstructure:"host"`
+	Port    int           `mapstructure:"port"`
+	APIKey  string        `mapstructure:"api_key"`
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
@@ -125,6 +150,8 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
+	applyRuntimeDefaults(&config)
+
 	return &config, nil
 }
 
@@ -180,6 +207,9 @@ func setDefaults() {
 	viper.SetDefault("redis.port", 6379)
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("redis.pool_size", 10)
+
+	// Operational defaults
+	viper.SetDefault("active_mode", "remote")
 }
 
 // validateConfig 验证配置
@@ -207,6 +237,78 @@ func validateConfig(config *Config) error {
 	}
 
 	return nil
+}
+
+// applyRuntimeDefaults ensures optional sections have sensible defaults when
+// they are not provided via configuration files or environment variables.
+func applyRuntimeDefaults(cfg *Config) {
+	if cfg.Capabilities == nil {
+		cfg.Capabilities = map[string]CapabilityDefinition{
+			"trayQueue": {
+				Description:    "Handle tray queue ingestion and PLC operations",
+				SupportedModes: []string{"remote", "debug"},
+				Config:         map[string]interface{}{"simulation": false},
+			},
+			"inventory": {
+				Description:    "Synchronize instructions with WMS host",
+				SupportedModes: []string{"remote"},
+			},
+			"diagnostics": {
+				Description:    "Text display and laser diagnostics",
+				SupportedModes: []string{"remote", "debug"},
+				Config:         map[string]interface{}{"simulation": false, "heartbeatIntervalMs": 5000.0},
+			},
+			"vlmControl": {
+				Description:    "VLM operations, assembly, and device orchestration",
+				SupportedModes: []string{"remote", "debug"},
+				Config:         map[string]interface{}{"simulation": false},
+			},
+		}
+	}
+
+	if len(cfg.Modes) == 0 {
+		cfg.Modes = []ModeProfile{
+			{
+				ID:          "remote",
+				Name:        "Remote Production",
+				Description: "Full integration with physical hardware",
+				Capabilities: map[string]CapabilityOverride{
+					"trayQueue":   {Enabled: true},
+					"inventory":   {Enabled: true},
+					"diagnostics": {Enabled: true},
+					"vlmControl":  {Enabled: true},
+				},
+			},
+			{
+				ID:          "debug",
+				Name:        "Local Debug",
+				Description: "Use simulators for PLC and peripherals",
+				Capabilities: map[string]CapabilityOverride{
+					"trayQueue": {
+						Enabled: true,
+						Config:  map[string]interface{}{"simulation": true},
+					},
+					"inventory": {Enabled: false},
+					"diagnostics": {
+						Enabled: true,
+						Config:  map[string]interface{}{"simulation": true},
+					},
+					"vlmControl": {
+						Enabled: true,
+						Config:  map[string]interface{}{"simulation": true},
+					},
+				},
+			},
+		}
+	}
+
+	if cfg.ActiveMode == "" {
+		cfg.ActiveMode = "remote"
+	}
+
+	if cfg.CustomerCapabilities == nil {
+		cfg.CustomerCapabilities = make(map[string]map[string]CapabilityOverride)
+	}
 }
 
 // GetConfigFile 获取配置文件路径

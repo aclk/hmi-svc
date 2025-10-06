@@ -21,6 +21,7 @@ type VLMPLCClient struct {
 	commandQueue   chan PLCCommand
 	responseMap    map[string]chan PLCResponse
 	responseMutex  sync.RWMutex
+	registerMap    *PLCRegisterMap  // 寄存器映射表，用于详细日志记录
 }
 
 // VLMPLCConfig VLM PLC配置
@@ -185,7 +186,7 @@ type RGBColor struct {
 }
 
 // NewVLMPLCClient 创建VLM PLC客户端
-func NewVLMPLCClient(config VLMPLCConfig) *VLMPLCClient {
+func NewVLMPLCClient(config VLMPLCConfig, registerMap *PLCRegisterMap) *VLMPLCClient {
 	handler := modbus.NewTCPClientHandler(fmt.Sprintf("%s:%d", config.Host, config.Port))
 	handler.Timeout = config.Timeout
 	handler.SlaveId = config.SlaveID
@@ -196,6 +197,7 @@ func NewVLMPLCClient(config VLMPLCConfig) *VLMPLCClient {
 		config:       config,
 		commandQueue: make(chan PLCCommand, config.QueueSize),
 		responseMap:  make(map[string]chan PLCResponse),
+		registerMap:  registerMap,
 	}
 
 	// 启动命令处理协程
@@ -510,6 +512,14 @@ func (c *VLMPLCClient) executeRawPLCCommand(cmd PLCCommand) error {
 		return fmt.Errorf("PLC not connected")
 	}
 
+	// 记录命令执行日志
+	if c.registerMap != nil {
+		cmdDescription := c.registerMap.GetCommandDescription(cmd.Type)
+		// Log the command execution start with business context
+		// Note: We'll add specific register-level logging in individual command handlers
+		fmt.Printf("PLC Command Started: %s - %s [ID: %s, Target: %v]\n", string(cmd.Type), cmdDescription, cmd.ID, cmd.Target)
+	}
+
 	// 根据命令类型选择合适的Modbus操作
 	switch cmd.Type {
 	case PLCCmdTrayMove, PLCCmdTrayToExit, PLCCmdTrayToStorage:
@@ -545,6 +555,13 @@ func (c *VLMPLCClient) executeTrayCommand(cmd PLCCommand) error {
 
 	if pos, ok := cmd.Parameters["target_position"].(int); ok {
 		data[2] = uint16(pos)
+	}
+
+	// 记录寄存器操作详细日志
+	if c.registerMap != nil {
+		ctx := context.Background()
+		businessContext := c.registerMap.GetOperationContext(ctx, "M", address, "write")
+		c.registerMap.LogRegisterOperation(ctx, "写入", "M", address, 10, data, businessContext)
 	}
 
 	_, err := c.client.WriteMultipleRegisters(address, 10, uint16SliceToBytes(data))

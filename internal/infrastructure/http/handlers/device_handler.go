@@ -3,20 +3,40 @@ package handlers
 import (
 	"github.com/gin-gonic/gin"
 
+	"go-backend/internal/application/services"
+	"go-backend/internal/infrastructure/http/helpers"
 	"go-backend/internal/shared/types"
 	"go-backend/pkg/response"
 )
 
 // DeviceHandler 设备管理处理器
 type DeviceHandler struct {
-	logger types.Logger
+	logger        types.Logger
+	configService *services.ConfigService
 }
 
 // NewDeviceHandler 创建设备处理器
-func NewDeviceHandler(logger types.Logger) *DeviceHandler {
+func NewDeviceHandler(logger types.Logger, configService *services.ConfigService) *DeviceHandler {
 	return &DeviceHandler{
-		logger: logger,
+		logger:        logger,
+		configService: configService,
 	}
+}
+
+func (h *DeviceHandler) capabilityContext(c *gin.Context) (map[string]interface{}, bool, bool) {
+	config, ok := helpers.RequireCapability(c, h.logger, h.configService, services.CapabilityDiagnostics)
+	if !ok {
+		return nil, false, false
+	}
+	return config, helpers.SimulationEnabled(config), true
+}
+
+func (h *DeviceHandler) withSimulation(c *gin.Context, fn func(simulation bool)) {
+	_, simulation, ok := h.capabilityContext(c)
+	if !ok {
+		return
+	}
+	fn(simulation)
 }
 
 // RegisterRoutes 注册路由
@@ -86,21 +106,23 @@ func (h *DeviceHandler) RegisterRoutes(group types.RouteGroup) {
 // ====== 设备基础管理接口 ======
 
 type DeviceInfo struct {
-	ID              string                 `json:"id"`
-	Name            string                 `json:"name"`
-	Type            string                 `json:"type"`
-	Status          string                 `json:"status"`
-	IPAddress       string                 `json:"ip_address"`
-	Port            int                    `json:"port"`
-	Configuration   map[string]interface{} `json:"configuration"`
-	LastHeartbeat   string                 `json:"last_heartbeat"`
-	CreatedAt       string                 `json:"created_at"`
-	UpdatedAt       string                 `json:"updated_at"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	Type          string                 `json:"type"`
+	Status        string                 `json:"status"`
+	IPAddress     string                 `json:"ip_address"`
+	Port          int                    `json:"port"`
+	Configuration map[string]interface{} `json:"configuration"`
+	LastHeartbeat string                 `json:"last_heartbeat"`
+	CreatedAt     string                 `json:"created_at"`
+	UpdatedAt     string                 `json:"updated_at"`
+	Simulation    bool                   `json:"simulation"`
 }
 
 type DeviceListResponse struct {
-	Items []DeviceInfo `json:"items"`
-	Total int          `json:"total"`
+	Items      []DeviceInfo `json:"items"`
+	Total      int          `json:"total"`
+	Simulation bool         `json:"simulation"`
 }
 
 type AddDeviceRequest struct {
@@ -112,12 +134,56 @@ type AddDeviceRequest struct {
 }
 
 func (h *DeviceHandler) GetDeviceList(c *gin.Context) {
-	h.logger.Info("Get device list")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get device list")
 
-	// 模拟设备列表
-	devices := []DeviceInfo{
-		{
-			ID:            "vlm-001",
+		// 模拟设备列表
+		devices := []DeviceInfo{
+			{
+				ID:            "vlm-001",
+				Name:          "VLM System 1",
+				Type:          "vertical_lift_module",
+				Status:        "online",
+				IPAddress:     "192.168.1.10",
+				Port:          502,
+				Configuration: map[string]interface{}{"max_height": 200, "max_trays": 50},
+				LastHeartbeat: "2023-12-01T10:30:00Z",
+				CreatedAt:     "2023-01-01T00:00:00Z",
+				UpdatedAt:     "2023-12-01T10:30:00Z",
+			},
+			{
+				ID:            "laser-001",
+				Name:          "Laser Positioning System",
+				Type:          "laser_positioning",
+				Status:        "online",
+				IPAddress:     "192.168.1.11",
+				Port:          502,
+				Configuration: map[string]interface{}{"precision": 0.1, "range": 1000},
+				LastHeartbeat: "2023-12-01T10:30:00Z",
+				CreatedAt:     "2023-01-01T00:00:00Z",
+				UpdatedAt:     "2023-12-01T10:30:00Z",
+			},
+		}
+		for i := range devices {
+			devices[i].Simulation = simulation
+		}
+
+		response.Success(c, DeviceListResponse{
+			Items:      devices,
+			Total:      len(devices),
+			Simulation: simulation,
+		})
+	})
+}
+
+func (h *DeviceHandler) GetDeviceByID(c *gin.Context) {
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Get device by ID", map[string]interface{}{"device_id": deviceID})
+
+		// 模拟设备信息
+		device := DeviceInfo{
+			ID:            deviceID,
 			Name:          "VLM System 1",
 			Type:          "vertical_lift_module",
 			Status:        "online",
@@ -127,119 +193,96 @@ func (h *DeviceHandler) GetDeviceList(c *gin.Context) {
 			LastHeartbeat: "2023-12-01T10:30:00Z",
 			CreatedAt:     "2023-01-01T00:00:00Z",
 			UpdatedAt:     "2023-12-01T10:30:00Z",
-		},
-		{
-			ID:            "laser-001",
-			Name:          "Laser Positioning System",
-			Type:          "laser_positioning",
-			Status:        "online",
-			IPAddress:     "192.168.1.11",
-			Port:          502,
-			Configuration: map[string]interface{}{"precision": 0.1, "range": 1000},
-			LastHeartbeat: "2023-12-01T10:30:00Z",
-			CreatedAt:     "2023-01-01T00:00:00Z",
-			UpdatedAt:     "2023-12-01T10:30:00Z",
-		},
-	}
+			Simulation:    simulation,
+		}
 
-	response.Success(c, DeviceListResponse{
-		Items: devices,
-		Total: len(devices),
+		response.Success(c, device)
 	})
-}
-
-func (h *DeviceHandler) GetDeviceByID(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Get device by ID", map[string]interface{}{"device_id": deviceID})
-
-	// 模拟设备信息
-	device := DeviceInfo{
-		ID:            deviceID,
-		Name:          "VLM System 1",
-		Type:          "vertical_lift_module",
-		Status:        "online",
-		IPAddress:     "192.168.1.10",
-		Port:          502,
-		Configuration: map[string]interface{}{"max_height": 200, "max_trays": 50},
-		LastHeartbeat: "2023-12-01T10:30:00Z",
-		CreatedAt:     "2023-01-01T00:00:00Z",
-		UpdatedAt:     "2023-12-01T10:30:00Z",
-	}
-
-	response.Success(c, device)
 }
 
 func (h *DeviceHandler) AddDevice(c *gin.Context) {
-	var req AddDeviceRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req AddDeviceRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Add device", map[string]interface{}{
-		"name":       req.Name,
-		"type":       req.Type,
-		"ip_address": req.IPAddress,
-		"port":       req.Port,
+		h.logger.Info("Add device", map[string]interface{}{
+			"name":       req.Name,
+			"type":       req.Type,
+			"ip_address": req.IPAddress,
+			"port":       req.Port,
+		})
+
+		// 模拟添加设备
+		device := DeviceInfo{
+			ID:            "new-device-001",
+			Name:          req.Name,
+			Type:          req.Type,
+			Status:        "online",
+			IPAddress:     req.IPAddress,
+			Port:          req.Port,
+			Configuration: req.Configuration,
+			LastHeartbeat: "2023-12-01T10:30:00Z",
+			CreatedAt:     "2023-12-01T10:30:00Z",
+			UpdatedAt:     "2023-12-01T10:30:00Z",
+			Simulation:    simulation,
+		}
+
+		response.Success(c, device)
 	})
-
-	// 模拟添加设备
-	device := DeviceInfo{
-		ID:            "new-device-001",
-		Name:          req.Name,
-		Type:          req.Type,
-		Status:        "online",
-		IPAddress:     req.IPAddress,
-		Port:          req.Port,
-		Configuration: req.Configuration,
-		LastHeartbeat: "2023-12-01T10:30:00Z",
-		CreatedAt:     "2023-12-01T10:30:00Z",
-		UpdatedAt:     "2023-12-01T10:30:00Z",
-	}
-
-	response.Success(c, device)
 }
 
 func (h *DeviceHandler) UpdateDevice(c *gin.Context) {
-	deviceID := c.Param("id")
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
 
-	var req AddDeviceRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+		var req AddDeviceRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Update device", map[string]interface{}{
-		"device_id": deviceID,
-		"name":      req.Name,
-	})
+		h.logger.Info("Update device", map[string]interface{}{
+			"device_id": deviceID,
+			"name":      req.Name,
+		})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Device updated successfully",
-		"device_id": deviceID,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Device updated successfully",
+			"device_id":  deviceID,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) RemoveDevice(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Remove device", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Remove device", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Device removed successfully",
-		"device_id": deviceID,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Device removed successfully",
+			"device_id":  deviceID,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) SetCurrentDevice(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Set current device", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Set current device", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Current device set successfully",
-		"device_id": deviceID,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Current device set successfully",
+			"device_id":  deviceID,
+			"simulation": simulation,
+		})
 	})
 }
 
@@ -248,6 +291,7 @@ func (h *DeviceHandler) SetCurrentDevice(c *gin.Context) {
 type OperationModeResponse struct {
 	Mode        string `json:"mode"`
 	Description string `json:"description"`
+	Simulation  bool   `json:"simulation"`
 }
 
 type SwitchModeRequest struct {
@@ -255,93 +299,109 @@ type SwitchModeRequest struct {
 }
 
 func (h *DeviceHandler) GetOperationMode(c *gin.Context) {
-	h.logger.Info("Get operation mode")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get operation mode")
 
-	response.Success(c, OperationModeResponse{
-		Mode:        "single",
-		Description: "Single device mode",
+		response.Success(c, OperationModeResponse{
+			Mode:        "single",
+			Description: "Single device mode",
+			Simulation:  simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) SwitchToSingleMode(c *gin.Context) {
-	var req SwitchModeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req SwitchModeRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Switch to single mode", map[string]interface{}{"device_id": req.DeviceID})
+		h.logger.Info("Switch to single mode", map[string]interface{}{"device_id": req.DeviceID})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Switched to single device mode",
-		"mode":    "single",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Switched to single device mode",
+			"mode":       "single",
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) SwitchToMultiMode(c *gin.Context) {
-	h.logger.Info("Switch to multi mode")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Switch to multi mode")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Switched to multi device mode",
-		"mode":    "multi",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Switched to multi device mode",
+			"mode":       "multi",
+			"simulation": simulation,
+		})
 	})
 }
 
 // ====== 设备配置管理 ======
 
 type DeviceConfigResponse struct {
-	PLCConfig        map[string]interface{} `json:"plc_config"`
-	WMSConfig        map[string]interface{} `json:"wms_config"`
-	SystemConfig     map[string]interface{} `json:"system_config"`
-	OperationMode    string                 `json:"operation_mode"`
-	LoadBalancing    bool                   `json:"load_balancing"`
-	OfflineMode      bool                   `json:"offline_mode"`
+	PLCConfig     map[string]interface{} `json:"plc_config"`
+	WMSConfig     map[string]interface{} `json:"wms_config"`
+	SystemConfig  map[string]interface{} `json:"system_config"`
+	OperationMode string                 `json:"operation_mode"`
+	LoadBalancing bool                   `json:"load_balancing"`
+	OfflineMode   bool                   `json:"offline_mode"`
+	Simulation    bool                   `json:"simulation"`
 }
 
 func (h *DeviceHandler) GetDeviceConfig(c *gin.Context) {
-	h.logger.Info("Get device config")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get device config")
 
-	response.Success(c, DeviceConfigResponse{
-		PLCConfig: map[string]interface{}{
-			"ip":       "192.168.1.100",
-			"port":     502,
-			"timeout":  5000,
-			"retries":  3,
-		},
-		WMSConfig: map[string]interface{}{
-			"host":     "192.168.118.16",
-			"port":     8089,
-			"enabled":  true,
-		},
-		SystemConfig: map[string]interface{}{
-			"max_trays":        50,
-			"safety_timeout":   30000,
-			"emergency_stops":  true,
-		},
-		OperationMode: "automatic",
-		LoadBalancing: true,
-		OfflineMode:   false,
+		response.Success(c, DeviceConfigResponse{
+			PLCConfig: map[string]interface{}{
+				"ip":      "192.168.1.100",
+				"port":    502,
+				"timeout": 5000,
+				"retries": 3,
+			},
+			WMSConfig: map[string]interface{}{
+				"host":    "192.168.118.16",
+				"port":    8089,
+				"enabled": true,
+			},
+			SystemConfig: map[string]interface{}{
+				"max_trays":       50,
+				"safety_timeout":  30000,
+				"emergency_stops": true,
+			},
+			OperationMode: "automatic",
+			LoadBalancing: true,
+			OfflineMode:   false,
+			Simulation:    simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) UpdateDeviceConfig(c *gin.Context) {
-	var req DeviceConfigResponse
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req DeviceConfigResponse
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Update device config", map[string]interface{}{
-		"operation_mode": req.OperationMode,
-		"load_balancing": req.LoadBalancing,
-		"offline_mode":   req.OfflineMode,
-	})
+		h.logger.Info("Update device config", map[string]interface{}{
+			"operation_mode": req.OperationMode,
+			"load_balancing": req.LoadBalancing,
+			"offline_mode":   req.OfflineMode,
+		})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Device configuration updated successfully",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Device configuration updated successfully",
+			"simulation": simulation,
+		})
 	})
 }
 
@@ -369,119 +429,137 @@ type LaserPositionRequest struct {
 }
 
 func (h *DeviceHandler) ControlDriver(c *gin.Context) {
-	var req DriverControlRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req DriverControlRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Control driver", map[string]interface{}{
-		"device_id":    req.DeviceID,
-		"driver_type":  req.DriverType,
-		"command":      req.Command,
-		"parameters":   req.Parameters,
-	})
+		h.logger.Info("Control driver", map[string]interface{}{
+			"device_id":   req.DeviceID,
+			"driver_type": req.DriverType,
+			"command":     req.Command,
+			"parameters":  req.Parameters,
+		})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Driver command executed successfully",
-		"result":  "completed",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Driver command executed successfully",
+			"result":     "completed",
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetDriverStatus(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Get driver status", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Get driver status", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"device_id": deviceID,
-		"drivers": []gin.H{
-			{
-				"type":   "motor",
-				"status": "online",
-				"speed":  1500,
-				"position": gin.H{"x": 100, "y": 200, "z": 50},
+		response.Success(c, gin.H{
+			"device_id": deviceID,
+			"drivers": []gin.H{
+				{
+					"type":     "motor",
+					"status":   "online",
+					"speed":    1500,
+					"position": gin.H{"x": 100, "y": 200, "z": 50},
+				},
+				{
+					"type":     "laser",
+					"status":   "online",
+					"power":    85.5,
+					"position": gin.H{"x": 150, "y": 250},
+				},
 			},
-			{
-				"type":   "laser",
-				"status": "online",
-				"power":  85.5,
-				"position": gin.H{"x": 150, "y": 250},
-			},
-		},
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) CalibrateLaser(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Calibrate laser", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Calibrate laser", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Laser calibration completed",
-		"calibration_data": gin.H{
-			"offset_x": 0.1,
-			"offset_y": -0.05,
-			"accuracy": 99.8,
-		},
+		response.Success(c, gin.H{
+			"status":  "success",
+			"message": "Laser calibration completed",
+			"calibration_data": gin.H{
+				"offset_x": 0.1,
+				"offset_y": -0.05,
+				"accuracy": 99.8,
+			},
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) PositionLaser(c *gin.Context) {
-	var req LaserPositionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req LaserPositionRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Position laser", map[string]interface{}{
-		"x": req.X,
-		"y": req.Y,
-		"z": req.Z,
-	})
-
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Laser positioned successfully",
-		"position": gin.H{
+		h.logger.Info("Position laser", map[string]interface{}{
 			"x": req.X,
 			"y": req.Y,
 			"z": req.Z,
-		},
+		})
+
+		response.Success(c, gin.H{
+			"status":  "success",
+			"message": "Laser positioned successfully",
+			"position": gin.H{
+				"x": req.X,
+				"y": req.Y,
+				"z": req.Z,
+			},
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) MoveToPosition(c *gin.Context) {
-	var req MoveToPositionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req MoveToPositionRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Move to position", map[string]interface{}{
-		"row":    req.Row,
-		"column": req.Column,
-		"level":  req.Level,
-	})
-
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Moved to position successfully",
-		"position": gin.H{
+		h.logger.Info("Move to position", map[string]interface{}{
 			"row":    req.Row,
 			"column": req.Column,
 			"level":  req.Level,
-		},
+		})
+
+		response.Success(c, gin.H{
+			"status":  "success",
+			"message": "Moved to position successfully",
+			"position": gin.H{
+				"row":    req.Row,
+				"column": req.Column,
+				"level":  req.Level,
+			},
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) EmergencyStop(c *gin.Context) {
-	h.logger.Info("Emergency stop triggered")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Emergency stop triggered")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Emergency stop executed",
-		"timestamp": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Emergency stop executed",
+			"timestamp":  "2023-12-01T10:30:00Z",
+			"simulation": simulation,
+		})
 	})
 }
 
@@ -492,348 +570,429 @@ type LoadBalancerStrategy struct {
 }
 
 func (h *DeviceHandler) GetLoadBalancerStatus(c *gin.Context) {
-	h.logger.Info("Get load balancer status")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get load balancer status")
 
-	response.Success(c, gin.H{
-		"enabled":  true,
-		"strategy": "round_robin",
-		"devices": []gin.H{
-			{"id": "vlm-001", "load": 75, "status": "active"},
-			{"id": "vlm-002", "load": 60, "status": "active"},
-		},
-		"total_requests": 12345,
-		"avg_response_time": 245,
+		response.Success(c, gin.H{
+			"enabled":  true,
+			"strategy": "round_robin",
+			"devices": []gin.H{
+				{"id": "vlm-001", "load": 75, "status": "active"},
+				{"id": "vlm-002", "load": 60, "status": "active"},
+			},
+			"total_requests":    12345,
+			"avg_response_time": 245,
+			"simulation":        simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) UpdateLoadBalancerStrategy(c *gin.Context) {
-	var req LoadBalancerStrategy
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req LoadBalancerStrategy
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Update load balancer strategy", map[string]interface{}{
-		"strategy": req.Strategy,
-	})
+		h.logger.Info("Update load balancer strategy", map[string]interface{}{
+			"strategy": req.Strategy,
+		})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Load balancer strategy updated",
-		"strategy": req.Strategy,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Load balancer strategy updated",
+			"strategy":   req.Strategy,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) EnableLoadBalancer(c *gin.Context) {
-	h.logger.Info("Enable load balancer")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Enable load balancer")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Load balancer enabled",
-		"enabled": true,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Load balancer enabled",
+			"enabled":    true,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) DisableLoadBalancer(c *gin.Context) {
-	h.logger.Info("Disable load balancer")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Disable load balancer")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Load balancer disabled",
-		"enabled": false,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Load balancer disabled",
+			"enabled":    false,
+			"simulation": simulation,
+		})
 	})
 }
 
 // ====== 离线模式管理 ======
 
 func (h *DeviceHandler) GetOfflineStatus(c *gin.Context) {
-	h.logger.Info("Get offline status")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get offline status")
 
-	response.Success(c, gin.H{
-		"offline_mode": false,
-		"pending_operations": 0,
-		"last_sync": "2023-12-01T10:00:00Z",
-		"storage_used": "125MB",
-		"storage_capacity": "1GB",
+		response.Success(c, gin.H{
+			"offline_mode":       false,
+			"pending_operations": 0,
+			"last_sync":          "2023-12-01T10:00:00Z",
+			"storage_used":       "125MB",
+			"storage_capacity":   "1GB",
+			"simulation":         simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) SyncOfflineData(c *gin.Context) {
-	h.logger.Info("Sync offline data")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Sync offline data")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Offline data synchronized",
-		"synced_operations": 25,
-		"sync_time": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"status":            "success",
+			"message":           "Offline data synchronized",
+			"synced_operations": 25,
+			"sync_time":         "2023-12-01T10:30:00Z",
+			"simulation":        simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetOfflineDataCount(c *gin.Context) {
-	deviceID := c.Query("device_id")
-	h.logger.Info("Get offline data count", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Query("device_id")
+		h.logger.Info("Get offline data count", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"count": 42,
-		"device_id": deviceID,
+		response.Success(c, gin.H{
+			"count":      42,
+			"device_id":  deviceID,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) ClearOfflineData(c *gin.Context) {
-	deviceID := c.Query("device_id")
-	h.logger.Info("Clear offline data", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Query("device_id")
+		h.logger.Info("Clear offline data", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Offline data cleared",
-		"device_id": deviceID,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Offline data cleared",
+			"device_id":  deviceID,
+			"simulation": simulation,
+		})
 	})
 }
 
 // ====== 设备健康监控 ======
 
 func (h *DeviceHandler) GetDeviceHealth(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Get device health", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Get device health", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"device_id": deviceID,
-		"health_score": 98.5,
-		"status": "healthy",
-		"checks": []gin.H{
-			{"name": "CPU Usage", "status": "ok", "value": "25%"},
-			{"name": "Memory Usage", "status": "ok", "value": "45%"},
-			{"name": "Temperature", "status": "ok", "value": "35°C"},
-			{"name": "Network", "status": "ok", "value": "Connected"},
-		},
-		"last_check": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"device_id":    deviceID,
+			"health_score": 98.5,
+			"status":       "healthy",
+			"checks": []gin.H{
+				{"name": "CPU Usage", "status": "ok", "value": "25%"},
+				{"name": "Memory Usage", "status": "ok", "value": "45%"},
+				{"name": "Temperature", "status": "ok", "value": "35°C"},
+				{"name": "Network", "status": "ok", "value": "Connected"},
+			},
+			"last_check": "2023-12-01T10:30:00Z",
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) PingDevice(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Ping device", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Ping device", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"response_time": 25,
-		"reachable": true,
-		"timestamp": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"response_time": 25,
+			"reachable":     true,
+			"timestamp":     "2023-12-01T10:30:00Z",
+			"simulation":    simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetDeviceMetrics(c *gin.Context) {
-	deviceID := c.Param("id")
-	h.logger.Info("Get device metrics", map[string]interface{}{"device_id": deviceID})
+	h.withSimulation(c, func(simulation bool) {
+		deviceID := c.Param("id")
+		h.logger.Info("Get device metrics", map[string]interface{}{"device_id": deviceID})
 
-	response.Success(c, gin.H{
-		"device_id": deviceID,
-		"metrics": gin.H{
-			"uptime": 86400,
-			"total_operations": 1234,
-			"successful_operations": 1220,
-			"error_rate": 1.1,
-			"avg_response_time": 250,
-			"cpu_usage": 25.5,
-			"memory_usage": 45.2,
-			"temperature": 35.0,
-		},
-		"timestamp": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"device_id": deviceID,
+			"metrics": gin.H{
+				"uptime":                86400,
+				"total_operations":      1234,
+				"successful_operations": 1220,
+				"error_rate":            1.1,
+				"avg_response_time":     250,
+				"cpu_usage":             25.5,
+				"memory_usage":          45.2,
+				"temperature":           35.0,
+			},
+			"timestamp":  "2023-12-01T10:30:00Z",
+			"simulation": simulation,
+		})
 	})
 }
 
 // ====== 多设备管理器 ======
 
 type MultiDeviceManager struct {
-	Enabled      bool     `json:"enabled"`
-	MaxDevices   int      `json:"max_devices"`
+	Enabled       bool     `json:"enabled"`
+	MaxDevices    int      `json:"max_devices"`
 	ActiveDevices []string `json:"active_devices"`
-	Strategy     string   `json:"strategy"`
-	Timeout      int      `json:"timeout"`
+	Strategy      string   `json:"strategy"`
+	Timeout       int      `json:"timeout"`
 }
 
 func (h *DeviceHandler) GetMultiDeviceManager(c *gin.Context) {
-	h.logger.Info("Get multi device manager")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get multi device manager")
 
-	response.Success(c, MultiDeviceManager{
-		Enabled:      true,
-		MaxDevices:   10,
-		ActiveDevices: []string{"vlm-001", "vlm-002", "laser-001"},
-		Strategy:     "load_balancing",
-		Timeout:      30000,
+		response.Success(c, gin.H{
+			"enabled":        true,
+			"max_devices":    10,
+			"active_devices": []string{"vlm-001", "vlm-002", "laser-001"},
+			"strategy":       "load_balancing",
+			"timeout":        30000,
+			"simulation":     simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) UpdateMultiDeviceManager(c *gin.Context) {
-	var req MultiDeviceManager
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req MultiDeviceManager
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Update multi device manager", map[string]interface{}{
-		"enabled":      req.Enabled,
-		"max_devices":  req.MaxDevices,
-		"strategy":     req.Strategy,
+		h.logger.Info("Update multi device manager", map[string]interface{}{
+			"enabled":     req.Enabled,
+			"max_devices": req.MaxDevices,
+			"strategy":    req.Strategy,
+		})
+
+		payload := gin.H{
+			"enabled":        req.Enabled,
+			"max_devices":    req.MaxDevices,
+			"active_devices": req.ActiveDevices,
+			"strategy":       req.Strategy,
+			"timeout":        req.Timeout,
+			"simulation":     simulation,
+		}
+		response.Success(c, payload)
 	})
-
-	response.Success(c, req)
 }
 
 // ====== 数据库管理接口 ======
 
 type DatabaseConfig struct {
-	Type           string                 `json:"type"`
-	ConnectionString string               `json:"connection_string"`
-	MaxConnections   int                  `json:"max_connections"`
-	Timeout          int                  `json:"timeout"`
+	Type             string                 `json:"type"`
+	ConnectionString string                 `json:"connection_string"`
+	MaxConnections   int                    `json:"max_connections"`
+	Timeout          int                    `json:"timeout"`
 	Settings         map[string]interface{} `json:"settings"`
 }
 
 type DatabaseStatusResponse struct {
-	Type              string `json:"type"`
-	Status            string `json:"status"`
-	ConnectionCount   int    `json:"connection_count"`
-	MaxConnections    int    `json:"max_connections"`
-	DatabaseSize      string `json:"database_size"`
-	LastBackup        string `json:"last_backup"`
-	Uptime            int    `json:"uptime"`
+	Type            string `json:"type"`
+	Status          string `json:"status"`
+	ConnectionCount int    `json:"connection_count"`
+	MaxConnections  int    `json:"max_connections"`
+	DatabaseSize    string `json:"database_size"`
+	LastBackup      string `json:"last_backup"`
+	Uptime          int    `json:"uptime"`
 }
 
 func (h *DeviceHandler) GetDatabaseConfig(c *gin.Context) {
-	h.logger.Info("Get database config")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get database config")
 
-	response.Success(c, DatabaseConfig{
-		Type:             "sqlite",
-		ConnectionString: "wms.db",
-		MaxConnections:   25,
-		Timeout:          5000,
-		Settings: map[string]interface{}{
-			"auto_vacuum": "incremental",
-			"journal_mode": "WAL",
-			"synchronous": "NORMAL",
-		},
+		payload := DatabaseConfig{
+			Type:             "sqlite",
+			ConnectionString: "wms.db",
+			MaxConnections:   25,
+			Timeout:          5000,
+			Settings: map[string]interface{}{
+				"auto_vacuum":  "incremental",
+				"journal_mode": "WAL",
+				"synchronous":  "NORMAL",
+			},
+		}
+
+		response.Success(c, gin.H{
+			"config":     payload,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) UpdateDatabaseConfig(c *gin.Context) {
-	var req DatabaseConfig
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req DatabaseConfig
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Update database config", map[string]interface{}{
-		"type":            req.Type,
-		"max_connections": req.MaxConnections,
-		"timeout":         req.Timeout,
-	})
+		h.logger.Info("Update database config", map[string]interface{}{
+			"type":            req.Type,
+			"max_connections": req.MaxConnections,
+			"timeout":         req.Timeout,
+		})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database configuration updated successfully",
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Database configuration updated successfully",
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetDatabaseStatus(c *gin.Context) {
-	h.logger.Info("Get database status")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get database status")
 
-	response.Success(c, DatabaseStatusResponse{
-		Type:            "sqlite",
-		Status:          "connected",
-		ConnectionCount: 5,
-		MaxConnections:  25,
-		DatabaseSize:    "125MB",
-		LastBackup:      "2023-12-01T00:00:00Z",
-		Uptime:          86400,
+		status := DatabaseStatusResponse{
+			Type:            "sqlite",
+			Status:          "connected",
+			ConnectionCount: 5,
+			MaxConnections:  25,
+			DatabaseSize:    "125MB",
+			LastBackup:      "2023-12-01T00:00:00Z",
+			Uptime:          86400,
+		}
+
+		response.Success(c, gin.H{
+			"status":     status,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) SwitchDatabaseType(c *gin.Context) {
-	var req struct {
-		Type string `json:"type" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req struct {
+			Type string `json:"type" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Switch database type", map[string]interface{}{"type": req.Type})
+		h.logger.Info("Switch database type", map[string]interface{}{"type": req.Type})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database type switched successfully",
-		"type":    req.Type,
+		response.Success(c, gin.H{
+			"status":     "success",
+			"message":    "Database type switched successfully",
+			"type":       req.Type,
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) OptimizeDatabase(c *gin.Context) {
-	h.logger.Info("Optimize database")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Optimize database")
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database optimization completed",
-		"duration": "5.2s",
-		"space_saved": "15MB",
+		response.Success(c, gin.H{
+			"status":      "success",
+			"message":     "Database optimization completed",
+			"duration":    "5.2s",
+			"space_saved": "15MB",
+			"simulation":  simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) BackupDatabase(c *gin.Context) {
-	h.logger.Info("Backup database")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Backup database")
 
-	response.Success(c, gin.H{
-		"backup_file": "backup_20231201_103000.db",
-		"size": "125MB",
-		"timestamp": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"backup_file": "backup_20231201_103000.db",
+			"size":        "125MB",
+			"timestamp":   "2023-12-01T10:30:00Z",
+			"simulation":  simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) RestoreDatabase(c *gin.Context) {
-	var req struct {
-		BackupFile string `json:"backup_file" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request parameters", err.Error())
-		return
-	}
+	h.withSimulation(c, func(simulation bool) {
+		var req struct {
+			BackupFile string `json:"backup_file" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request parameters", err.Error())
+			return
+		}
 
-	h.logger.Info("Restore database", map[string]interface{}{"backup_file": req.BackupFile})
+		h.logger.Info("Restore database", map[string]interface{}{"backup_file": req.BackupFile})
 
-	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database restored successfully",
-		"backup_file": req.BackupFile,
+		response.Success(c, gin.H{
+			"status":      "success",
+			"message":     "Database restored successfully",
+			"backup_file": req.BackupFile,
+			"simulation":  simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetConnectionPools(c *gin.Context) {
-	h.logger.Info("Get connection pools")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get connection pools")
 
-	response.Success(c, gin.H{
-		"pools": []gin.H{
-			{
-				"name": "main",
-				"active_connections": 5,
-				"idle_connections": 10,
-				"max_connections": 25,
-				"wait_count": 0,
+		response.Success(c, gin.H{
+			"pools": []gin.H{
+				{
+					"name":               "main",
+					"active_connections": 5,
+					"idle_connections":   10,
+					"max_connections":    25,
+					"wait_count":         0,
+				},
 			},
-		},
+			"simulation": simulation,
+		})
 	})
 }
 
 func (h *DeviceHandler) GetDatabaseMetrics(c *gin.Context) {
-	h.logger.Info("Get database metrics")
+	h.withSimulation(c, func(simulation bool) {
+		h.logger.Info("Get database metrics")
 
-	response.Success(c, gin.H{
-		"metrics": gin.H{
-			"total_queries": 12345,
-			"slow_queries": 23,
-			"avg_query_time": 15.5,
-			"cache_hit_ratio": 95.2,
-			"connections_total": 1500,
-			"connections_active": 5,
-		},
-		"timestamp": "2023-12-01T10:30:00Z",
+		response.Success(c, gin.H{
+			"metrics": gin.H{
+				"total_queries":      12345,
+				"slow_queries":       23,
+				"avg_query_time":     15.5,
+				"cache_hit_ratio":    95.2,
+				"connections_total":  1500,
+				"connections_active": 5,
+			},
+			"timestamp":  "2023-12-01T10:30:00Z",
+			"simulation": simulation,
+		})
 	})
 }
 
@@ -841,9 +1000,9 @@ func (h *DeviceHandler) VacuumDatabase(c *gin.Context) {
 	h.logger.Info("Vacuum database")
 
 	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database vacuum completed",
-		"duration": "2.5s",
+		"status":      "success",
+		"message":     "Database vacuum completed",
+		"duration":    "2.5s",
 		"space_freed": "5MB",
 	})
 }
@@ -852,8 +1011,8 @@ func (h *DeviceHandler) AnalyzeDatabase(c *gin.Context) {
 	h.logger.Info("Analyze database")
 
 	response.Success(c, gin.H{
-		"status":  "success",
-		"message": "Database analysis completed",
+		"status":   "success",
+		"message":  "Database analysis completed",
 		"duration": "1.2s",
 		"recommendations": []string{
 			"Consider adding index on tray_positions table",

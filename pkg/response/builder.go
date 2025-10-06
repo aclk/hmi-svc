@@ -65,16 +65,31 @@ func (b *Builder) Message(message string) *Builder {
 	return b
 }
 
+// WithMessage 设置响应消息 (别名方法)
+func (b *Builder) WithMessage(message string) *Builder {
+	return b.Message(message)
+}
+
 // Code 设置响应代码
 func (b *Builder) Code(code int) *Builder {
 	b.response.Code = code
 	return b
 }
 
+// WithCode 设置响应代码 (别名方法)
+func (b *Builder) WithCode(code int) *Builder {
+	return b.Code(code)
+}
+
 // Data 设置响应数据
 func (b *Builder) Data(data interface{}) *Builder {
 	b.response.Data = data
 	return b
+}
+
+// WithData 设置响应数据 (别名方法)
+func (b *Builder) WithData(data interface{}) *Builder {
+	return b.Data(data)
 }
 
 // List 设置列表响应数据
@@ -126,6 +141,33 @@ func (b *Builder) AddDetailedError(code, message, details string, metadata map[s
 		Timestamp: time.Now().UTC(),
 	})
 	return b
+}
+
+// WithError 添加错误 (别名方法，兼容旧API)
+func (b *Builder) WithError(err error) *Builder {
+	if err != nil {
+		b.AddError("ERROR", err.Error())
+	}
+	return b
+}
+
+// Build 构建并发送响应 (根据状态码自动选择合适的响应方法)
+func (b *Builder) Build() {
+	// 根据响应码决定使用哪种发送方法
+	if b.response.Success {
+		if b.response.Code == StatusCreated {
+			b.Created()
+		} else if b.response.Code == StatusAccepted {
+			b.Accepted()
+		} else if b.response.Code == StatusNoContent {
+			b.NoContent()
+		} else {
+			b.OK()
+		}
+	} else {
+		// 错误响应，直接使用JSON发送
+		b.JSON(b.response.Code)
+	}
 }
 
 // SetPagination 设置分页信息

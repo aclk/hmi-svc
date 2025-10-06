@@ -35,11 +35,11 @@ func (h *HealthHandler) RegisterRoutes(group types.RouteGroup) {
 	health.GET("/detailed", h.DetailedHealth)   // 详细健康检查
 	health.GET("/metrics", h.HealthMetrics)     // 健康指标
 
-	// 系统信息路由
-	system := group.Group("/system")
-	system.GET("/info", h.SystemInfo)           // 系统信息
-	system.GET("/version", h.Version)           // 版本信息
-	system.GET("/stats", h.SystemStats)         // 系统统计
+	// 系统信息路由 - 暂时禁用避免与SystemHandler冲突
+	// system := group.Group("/system")
+	// system.GET("/info", h.SystemInfo)           // 系统信息
+	// system.GET("/version", h.Version)           // 版本信息
+	// system.GET("/stats", h.SystemStats)         // 系统统计
 }
 
 // HealthStatus 健康状态

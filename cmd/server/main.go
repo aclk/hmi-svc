@@ -29,8 +29,12 @@ func main() {
 
 	// 设置HTTP服务器
 	server := &http.Server{
-		Addr:    "0.0.0.0:" + port,
-		Handler: app.Router.Engine(),
+		Addr:              "0.0.0.0:" + port,
+		Handler:           app.Router.Engine(),
+		ReadHeaderTimeout: 60 * time.Second, // 防止Slowloris攻击
+		ReadTimeout:       5 * time.Minute,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	// 启动服务器

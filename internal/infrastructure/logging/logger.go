@@ -76,7 +76,7 @@ func NewLogger(cfg *config.LoggerConfig) (*LogrusLogger, error) {
 		logger.SetOutput(os.Stderr)
 	case "file":
 		// 创建日志文件（需要配置文件路径）
-		logFile, err := os.OpenFile("app.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		logFile, err := os.OpenFile("app.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
 			return nil, fmt.Errorf("failed to open log file: %w", err)
 		}
@@ -328,7 +328,7 @@ func (rfw *RotatingFileWriter) Close() error {
 
 // openFile 打开文件
 func (rfw *RotatingFileWriter) openFile() error {
-	file, err := os.OpenFile(rfw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	file, err := os.OpenFile(rfw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}

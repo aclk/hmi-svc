@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -132,10 +133,12 @@ func (s *HealthService) CheckHealth(ctx context.Context) (*HealthStatus, error) 
 	overallStatus := s.determineOverallStatus(status)
 	status.Status = overallStatus
 
-	s.logger.Info(ctx, "Health check completed",
-		"status", overallStatus,
-		"duration", time.Since(startTime),
-	)
+	if s.logger != nil {
+		s.logger.Info(ctx, "Health check completed",
+			"status", overallStatus,
+			"duration", time.Since(startTime),
+		)
+	}
 
 	return status, nil
 }

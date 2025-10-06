@@ -680,7 +680,7 @@ func (h *SystemHandler) CreateBackup(c *gin.Context) {
 
 	// 确保备份目录存在
 	backupDir := "/tmp/vlm_backups"
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
+	if err := os.MkdirAll(backupDir, 0750); err != nil {
 		h.logger.Error("Failed to create backup directory", err)
 		response.InternalError(c, "Failed to create backup directory")
 		return
@@ -694,7 +694,7 @@ func (h *SystemHandler) CreateBackup(c *gin.Context) {
 	// 模拟备份过程 - 在实际实现中，这里会调用PLC数据备份逻辑
 	backupData := h.generateBackupData()
 
-	if err := os.WriteFile(backupFilePath, []byte(backupData), 0644); err != nil {
+	if err := os.WriteFile(backupFilePath, []byte(backupData), 0600); err != nil {
 		h.logger.Error("Failed to write backup file", err)
 		response.InternalError(c, "Failed to create backup file")
 		return
@@ -758,7 +758,7 @@ func (h *SystemHandler) RestoreBackup(c *gin.Context) {
 
 	// 保存上传的文件到临时位置
 	tempDir := "/tmp/vlm_restore"
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
+	if err := os.MkdirAll(tempDir, 0750); err != nil {
 		h.logger.Error("Failed to create restore directory", err)
 		response.InternalError(c, "Failed to create restore directory")
 		return
@@ -817,7 +817,7 @@ func (h *SystemHandler) GetTempPath(c *gin.Context) {
 
 	// 确保临时目录存在
 	tempDir := "/tmp/vlm_backups"
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
+	if err := os.MkdirAll(tempDir, 0750); err != nil {
 		h.logger.Error("Failed to create temp directory", err)
 		response.InternalError(c, "Failed to create temp directory")
 		return
@@ -929,7 +929,7 @@ func (h *SystemHandler) copyFile(src, dst string) error {
 
 	// 确保目标目录存在
 	dstDir := filepath.Dir(dst)
-	if err := os.MkdirAll(dstDir, 0755); err != nil {
+	if err := os.MkdirAll(dstDir, 0750); err != nil {
 		return err
 	}
 

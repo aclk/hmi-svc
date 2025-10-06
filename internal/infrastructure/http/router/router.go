@@ -3,6 +3,7 @@ package router
 import (
 	"github.com/gin-gonic/gin"
 
+	"go-backend/internal/infrastructure/http/handlers"
 	"go-backend/internal/infrastructure/http/middleware"
 	"go-backend/internal/shared/types"
 )
@@ -81,6 +82,7 @@ func (r *Router) setupAPIRoutes() {
 
 	// 兼容性路由组（保持与原系统兼容）
 	legacy := r.engine.Group("")
+	apiLegacy := r.engine.Group("/api")
 
 	// 注册处理器路由
 	for _, handler := range r.handlers {
@@ -88,6 +90,13 @@ func (r *Router) setupAPIRoutes() {
 		handler.RegisterRoutes(NewRouteGroup(v1))
 		handler.RegisterRoutes(NewRouteGroup(v2))
 		handler.RegisterRoutes(NewRouteGroup(legacy))
+
+		// 仅为特定处理器注册到 /api 路径 (避免冲突)
+		// 主要是为 TrayHandler 提供 /api/tray/... 路径支持
+		switch handler.(type) {
+		case *handlers.TrayHandler:
+			handler.RegisterRoutes(NewRouteGroup(apiLegacy))
+		}
 	}
 }
 

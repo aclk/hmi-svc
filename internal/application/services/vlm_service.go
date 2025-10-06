@@ -12,14 +12,14 @@ import (
 
 // VLMService VLM智能仓库系统服务
 type VLMService struct {
-	plcClient         *plc.VLMPLCClient
-	vlmSystemRepo     VLMSystemRepository
-	trayRepo          TrayRepository
-	materialBoxRepo   MaterialBoxRepository
-	hardwareRepo      HardwareRepository
+	plcClient           *plc.VLMPLCClient
+	vlmSystemRepo       VLMSystemRepository
+	trayRepo            TrayRepository
+	materialBoxRepo     MaterialBoxRepository
+	hardwareRepo        HardwareRepository
 	assemblyRequestRepo AssemblyRequestRepository
-	mutex             sync.RWMutex
-	cache             map[string]interface{}
+	mutex               sync.RWMutex
+	cache               map[string]interface{}
 }
 
 // VLMSystemRepository VLM系统仓储接口
@@ -114,15 +114,15 @@ func (s *VLMService) GetSystemStatus(ctx context.Context, systemID string) (*VLM
 
 	// 组装响应
 	response := &VLMSystemStatusResponse{
-		SystemID:          systemID,
-		Status:            vlmSystem.Status,
-		Mode:              vlmSystem.Mode,
-		CurrentPosition:   vlmSystem.CurrentPosition,
-		ActiveTrays:       len(vlmSystem.ActiveTrays),
-		QueuedOperations:  len(vlmSystem.QueuedOperations),
-		HardwareHealth:    hardware.GetSystemHealth(),
-		PLCConnected:      plcResponse.Success,
-		LastUpdate:        time.Now(),
+		SystemID:         systemID,
+		Status:           vlmSystem.Status,
+		Mode:             vlmSystem.Mode,
+		CurrentPosition:  vlmSystem.CurrentPosition,
+		ActiveTrays:      len(vlmSystem.ActiveTrays),
+		QueuedOperations: len(vlmSystem.QueuedOperations),
+		HardwareHealth:   hardware.GetSystemHealth(),
+		PLCConnected:     plcResponse.Success,
+		LastUpdate:       time.Now(),
 	}
 
 	return response, nil
@@ -188,18 +188,18 @@ func (s *VLMService) GetTrayList(ctx context.Context, filter TrayFilter) (*TrayL
 	trayItems := make([]TrayListItem, len(trays))
 	for i, tray := range trays {
 		trayItems[i] = TrayListItem{
-			ID:                tray.ID,
-			Code:              tray.Code,
-			Name:              tray.Name,
-			Type:              string(tray.Type),
-			Status:            string(tray.Status),
-			Specification:     tray.Specification,
-			OccupiedUnits:     len(tray.GetOccupiedUnits()),
-			TotalUnits:        len(tray.StorageUnits),
-			OccupancyRate:     tray.CalculateOccupancyRate(),
-			CurrentSlotID:     tray.CurrentSlotID,
-			LastPosition:      tray.LastPosition,
-			UpdatedAt:         tray.UpdatedAt,
+			ID:            tray.ID,
+			Code:          tray.Code,
+			Name:          tray.Name,
+			Type:          string(tray.Type),
+			Status:        string(tray.Status),
+			Specification: tray.Specification,
+			OccupiedUnits: len(tray.GetOccupiedUnits()),
+			TotalUnits:    len(tray.StorageUnits),
+			OccupancyRate: tray.CalculateOccupancyRate(),
+			CurrentSlotID: tray.CurrentSlotID,
+			LastPosition:  tray.LastPosition,
+			UpdatedAt:     tray.UpdatedAt,
 		}
 	}
 
@@ -432,12 +432,12 @@ func (s *VLMService) DisplayMessage(ctx context.Context, request LEDDisplayReque
 	hardware, err := s.hardwareRepo.FindByVLMSystemID(request.SystemID)
 	if err == nil {
 		content := entity.DisplayContent{
-			Type:      entity.ContentTypeText,
-			Text:      request.Content,
-			Color:     entity.RGBColor{R: request.Color.R, G: request.Color.G, B: request.Color.B},
-			Pattern:   entity.DisplayPattern(request.Mode),
-			Priority:  request.Priority,
-			Duration:  request.Duration,
+			Type:     entity.ContentTypeText,
+			Text:     request.Content,
+			Color:    entity.RGBColor{R: request.Color.R, G: request.Color.G, B: request.Color.B},
+			Pattern:  entity.DisplayPattern(request.Mode),
+			Priority: request.Priority,
+			Duration: request.Duration,
 		}
 		hardware.UpdateLEDDisplay(request.DisplayID, content)
 		s.hardwareRepo.Update(hardware)
@@ -449,15 +449,16 @@ func (s *VLMService) DisplayMessage(ctx context.Context, request LEDDisplayReque
 // 响应类型定义
 
 type VLMSystemStatusResponse struct {
-	SystemID         string                     `json:"system_id"`
-	Status           entity.VLMSystemStatus     `json:"status"`
-	Mode             entity.VLMOperationMode    `json:"mode"`
-	CurrentPosition  int                        `json:"current_position"`
-	ActiveTrays      int                        `json:"active_trays"`
-	QueuedOperations int                        `json:"queued_operations"`
-	HardwareHealth   map[string]interface{}     `json:"hardware_health"`
-	PLCConnected     bool                       `json:"plc_connected"`
-	LastUpdate       time.Time                  `json:"last_update"`
+	SystemID         string                  `json:"system_id"`
+	Status           entity.VLMSystemStatus  `json:"status"`
+	Mode             entity.VLMOperationMode `json:"mode"`
+	CurrentPosition  int                     `json:"current_position"`
+	ActiveTrays      int                     `json:"active_trays"`
+	QueuedOperations int                     `json:"queued_operations"`
+	HardwareHealth   map[string]interface{}  `json:"hardware_health"`
+	PLCConnected     bool                    `json:"plc_connected"`
+	LastUpdate       time.Time               `json:"last_update"`
+	Simulation       bool                    `json:"simulation"`
 }
 
 type TrayFilter struct {
@@ -466,23 +467,24 @@ type TrayFilter struct {
 }
 
 type TrayListItem struct {
-	ID            string                 `json:"id"`
-	Code          string                 `json:"code"`
-	Name          string                 `json:"name"`
-	Type          string                 `json:"type"`
-	Status        string                 `json:"status"`
-	Specification entity.TraySpec        `json:"specification"`
-	OccupiedUnits int                    `json:"occupied_units"`
-	TotalUnits    int                    `json:"total_units"`
-	OccupancyRate float64                `json:"occupancy_rate"`
-	CurrentSlotID *string                `json:"current_slot_id,omitempty"`
-	LastPosition  *entity.Position       `json:"last_position,omitempty"`
-	UpdatedAt     time.Time              `json:"updated_at"`
+	ID            string           `json:"id"`
+	Code          string           `json:"code"`
+	Name          string           `json:"name"`
+	Type          string           `json:"type"`
+	Status        string           `json:"status"`
+	Specification entity.TraySpec  `json:"specification"`
+	OccupiedUnits int              `json:"occupied_units"`
+	TotalUnits    int              `json:"total_units"`
+	OccupancyRate float64          `json:"occupancy_rate"`
+	CurrentSlotID *string          `json:"current_slot_id,omitempty"`
+	LastPosition  *entity.Position `json:"last_position,omitempty"`
+	UpdatedAt     time.Time        `json:"updated_at"`
 }
 
 type TrayListResponse struct {
-	Items []TrayListItem `json:"items"`
-	Total int            `json:"total"`
+	Items      []TrayListItem `json:"items"`
+	Total      int            `json:"total"`
+	Simulation bool           `json:"simulation"`
 }
 
 type MoveTrayRequest struct {
@@ -503,6 +505,7 @@ type AssemblyRequestResponse struct {
 	EstimatedDuration int       `json:"estimated_duration"`
 	StepsCount        int       `json:"steps_count"`
 	CreatedAt         time.Time `json:"created_at"`
+	Simulation        bool      `json:"simulation"`
 }
 
 type HeightMeasureRequest struct {
@@ -516,19 +519,20 @@ type HeightMeasureRequest struct {
 type HeightMeasureResponse struct {
 	GratingID       string    `json:"grating_id"`
 	ReferenceTrayID string    `json:"reference_tray_id"`
-	Height          float64   `json:"height"`           // 总高度
-	TrayHeight      float64   `json:"tray_height"`      // 托盘高度
-	ContentHeight   float64   `json:"content_height"`   // 内容高度
-	Confidence      float64   `json:"confidence"`       // 置信度
+	Height          float64   `json:"height"`         // 总高度
+	TrayHeight      float64   `json:"tray_height"`    // 托盘高度
+	ContentHeight   float64   `json:"content_height"` // 内容高度
+	Confidence      float64   `json:"confidence"`     // 置信度
 	Success         bool      `json:"success"`
 	Timestamp       time.Time `json:"timestamp"`
+	Simulation      bool      `json:"simulation"`
 }
 
 type LEDDisplayRequest struct {
 	SystemID    string   `json:"system_id"`
 	DisplayID   string   `json:"display_id"`
 	Content     string   `json:"content"`
-	Mode        string   `json:"mode"`        // "fixed" 或 "scroll"
+	Mode        string   `json:"mode"` // "fixed" 或 "scroll"
 	Color       RGBColor `json:"color"`
 	Brightness  int      `json:"brightness"`
 	Duration    int      `json:"duration"`
