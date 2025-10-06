@@ -461,7 +461,7 @@ func TestAlarmManagementService_CleanupOldAlarms_DeleteError(t *testing.T) {
 
 	// Then
 	helpers.AssertNoError(t, err) // Should continue despite individual delete errors
-	assert.Equal(t, 0, count) // No alarms deleted successfully
+	assert.Equal(t, 0, count)     // No alarms deleted successfully
 
 	mockAlarmRepo.AssertExpectations(t)
 }
@@ -755,8 +755,6 @@ func TestAlarmManagementService_ListAlarms_WithMultipleFilters(t *testing.T) {
 	mockAlarmRepo.AssertExpectations(t)
 }
 
-
-
 func TestAlarmManagementService_GetAlarm_NotFound(t *testing.T) {
 	service, mockAlarmRepo, _ := setupAlarmManagementService(t)
 	ctx := helpers.TestContext(t)
@@ -788,10 +786,10 @@ func TestAlarmManagementService_ListAlarms_WithTimeRange(t *testing.T) {
 	endTime := time.Now()
 
 	allAlarms := []*entity.SystemAlarm{
-		{ID: 1, AlarmCode: "A001", CreatedAt: time.Now().Add(-3 * time.Hour)}, // Before range
-		{ID: 2, AlarmCode: "A002", CreatedAt: time.Now().Add(-1 * time.Hour)}, // Within range
+		{ID: 1, AlarmCode: "A001", CreatedAt: time.Now().Add(-3 * time.Hour)},    // Before range
+		{ID: 2, AlarmCode: "A002", CreatedAt: time.Now().Add(-1 * time.Hour)},    // Within range
 		{ID: 3, AlarmCode: "A003", CreatedAt: time.Now().Add(-30 * time.Minute)}, // Within range
-		{ID: 4, AlarmCode: "A004", CreatedAt: time.Now().Add(1 * time.Hour)}, // After range
+		{ID: 4, AlarmCode: "A004", CreatedAt: time.Now().Add(1 * time.Hour)},     // After range
 	}
 
 	mockAlarmRepo.On("List", ctx).Return(allAlarms, nil)
@@ -823,9 +821,9 @@ func TestAlarmManagementService_ListAlarms_WithStartTimeOnly(t *testing.T) {
 	startTime := time.Now().Add(-1 * time.Hour)
 
 	allAlarms := []*entity.SystemAlarm{
-		{ID: 1, AlarmCode: "A001", CreatedAt: time.Now().Add(-2 * time.Hour)}, // Before start
+		{ID: 1, AlarmCode: "A001", CreatedAt: time.Now().Add(-2 * time.Hour)},    // Before start
 		{ID: 2, AlarmCode: "A002", CreatedAt: time.Now().Add(-30 * time.Minute)}, // After start
-		{ID: 3, AlarmCode: "A003", CreatedAt: time.Now()}, // After start
+		{ID: 3, AlarmCode: "A003", CreatedAt: time.Now()},                        // After start
 	}
 
 	mockAlarmRepo.On("List", ctx).Return(allAlarms, nil)

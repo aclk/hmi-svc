@@ -708,8 +708,6 @@ func TestPLCMonitoringService_UpdateTag_FindByTagNameError(t *testing.T) {
 	mockTagRepo.AssertNotCalled(t, "Update")
 }
 
-
-
 func TestPLCMonitoringService_GetTag_NotFound(t *testing.T) {
 	service, mockTagRepo := setupPLCMonitoringService(t)
 	ctx := helpers.TestContext(t)

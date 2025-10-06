@@ -101,8 +101,7 @@ func (gc *GratingClient) Disconnect() error {
 		return nil
 	}
 
-	err := gc.handler.Close()
-	if err != nil {
+	if err := gc.handler.Close(); err != nil {
 		return fmt.Errorf("断开光栅测量设备连接失败: %w", err)
 	}
 

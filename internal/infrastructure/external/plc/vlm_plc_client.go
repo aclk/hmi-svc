@@ -228,9 +228,14 @@ func (c *VLMPLCClient) Disconnect() error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	err := c.handler.Close()
+	if c.handler != nil {
+		if err := c.handler.Close(); err != nil {
+			c.isConnected = false
+			return fmt.Errorf("failed to close VLM PLC handler: %w", err)
+		}
+	}
 	c.isConnected = false
-	return err
+	return nil
 }
 
 // IsConnected 检查连接状态

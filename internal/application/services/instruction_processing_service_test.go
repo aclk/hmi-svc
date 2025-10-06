@@ -799,9 +799,6 @@ func TestInstructionProcessingService_ListInstructions_WithStatusFilter(t *testi
 	mockInstructionRepo.AssertExpectations(t)
 }
 
-
-
-
 func TestInstructionProcessingService_GetInstruction_NotFound(t *testing.T) {
 	service, mockInstructionRepo := setupInstructionProcessingService(t)
 	ctx := helpers.TestContext(t)

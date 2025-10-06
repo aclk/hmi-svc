@@ -17,14 +17,14 @@ import (
 
 // AuthenticationService 认证服务
 type AuthenticationService struct {
-	logger             logging.Logger
-	eventPublisher     events.EventPublisher
-	userRepo           repository.UserRepository
-	sessionRepo        repository.UserSessionRepository
-	operationLogRepo   repository.OperationLogRepository
-	sessionTimeout     time.Duration
-	maxLoginAttempts   int
-	lockoutDuration    time.Duration
+	logger           logging.Logger
+	eventPublisher   events.EventPublisher
+	userRepo         repository.UserRepository
+	sessionRepo      repository.UserSessionRepository
+	operationLogRepo repository.OperationLogRepository
+	sessionTimeout   time.Duration
+	maxLoginAttempts int
+	lockoutDuration  time.Duration
 }
 
 // NewAuthenticationService 创建认证服务
@@ -213,8 +213,8 @@ type ValidateSessionCommand struct {
 
 // ValidateSessionResult 验证会话结果
 type ValidateSessionResult struct {
-	Valid   bool         `json:"valid"`
-	User    *entity.User `json:"user,omitempty"`
+	Valid   bool                `json:"valid"`
+	User    *entity.User        `json:"user,omitempty"`
 	Session *entity.UserSession `json:"session,omitempty"`
 }
 

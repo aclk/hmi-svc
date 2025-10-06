@@ -14,31 +14,31 @@ import (
 
 // HealthService 健康检查服务
 type HealthService struct {
-	db          *database.Database
+	db           *database.Database
 	cacheManager *cache.CacheManager
-	plcManager  *external.PLCManager
-	wmsManager  *external.WMSManager
-	logger      logging.Logger
+	plcManager   *external.PLCManager
+	wmsManager   *external.WMSManager
+	logger       logging.Logger
 }
 
 // HealthStatus 健康状态
 type HealthStatus struct {
-	Status       string                    `json:"status"`
-	Timestamp    time.Time                 `json:"timestamp"`
-	Version      string                    `json:"version"`
-	Uptime       time.Duration             `json:"uptime"`
-	Services     map[string]ServiceHealth  `json:"services"`
-	Dependencies map[string]ServiceHealth  `json:"dependencies"`
-	System       SystemHealth              `json:"system"`
+	Status       string                   `json:"status"`
+	Timestamp    time.Time                `json:"timestamp"`
+	Version      string                   `json:"version"`
+	Uptime       time.Duration            `json:"uptime"`
+	Services     map[string]ServiceHealth `json:"services"`
+	Dependencies map[string]ServiceHealth `json:"dependencies"`
+	System       SystemHealth             `json:"system"`
 }
 
 // ServiceHealth 服务健康状态
 type ServiceHealth struct {
-	Status      string        `json:"status"`
-	Message     string        `json:"message,omitempty"`
-	LastChecked time.Time     `json:"last_checked"`
+	Status       string        `json:"status"`
+	Message      string        `json:"message,omitempty"`
+	LastChecked  time.Time     `json:"last_checked"`
 	ResponseTime time.Duration `json:"response_time"`
-	Details     interface{}   `json:"details,omitempty"`
+	Details      interface{}   `json:"details,omitempty"`
 }
 
 // SystemHealth 系统健康状态

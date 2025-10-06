@@ -12,12 +12,12 @@ import (
 
 // MultiDeviceService 多设备管理服务
 type MultiDeviceService struct {
-	deviceManager     *entity.MultiDeviceManager
-	plcClientFactory  PLCClientFactory
-	hardwareManagers  map[string]*HardwareManager
-	syncScheduler     *SyncScheduler
-	heartbeatManager  *HeartbeatManager
-	mutex             sync.RWMutex
+	deviceManager    *entity.MultiDeviceManager
+	plcClientFactory PLCClientFactory
+	hardwareManagers map[string]*HardwareManager
+	syncScheduler    *SyncScheduler
+	heartbeatManager *HeartbeatManager
+	mutex            sync.RWMutex
 }
 
 // PLCClientFactory PLC客户端工厂
@@ -29,14 +29,14 @@ type PLCClientFactory interface {
 
 // HardwareManager 硬件管理器 - 管理单个VLM设备的所有硬件驱动
 type HardwareManager struct {
-	DeviceID      string
-	PLCClient     *plc.VLMPLCClient
-	LaserController  LaserController
-	LEDController    LEDController
+	DeviceID          string
+	PLCClient         *plc.VLMPLCClient
+	LaserController   LaserController
+	LEDController     LEDController
 	GratingController GratingController
-	IsInitialized bool
-	LastUpdate    time.Time
-	mutex         sync.RWMutex
+	IsInitialized     bool
+	LastUpdate        time.Time
+	mutex             sync.RWMutex
 }
 
 // LaserController 激光控制器接口
@@ -74,24 +74,24 @@ type GratingController interface {
 
 // SyncScheduler 同步调度器
 type SyncScheduler struct {
-	enabled       bool
-	interval      time.Duration
-	ticker        *time.Ticker
-	stopCh        chan struct{}
-	isRunning     bool
-	service       *MultiDeviceService
-	mutex         sync.RWMutex
+	enabled   bool
+	interval  time.Duration
+	ticker    *time.Ticker
+	stopCh    chan struct{}
+	isRunning bool
+	service   *MultiDeviceService
+	mutex     sync.RWMutex
 }
 
 // HeartbeatManager 心跳管理器
 type HeartbeatManager struct {
-	enabled       bool
-	interval      time.Duration
-	ticker        *time.Ticker
-	stopCh        chan struct{}
-	isRunning     bool
-	service       *MultiDeviceService
-	mutex         sync.RWMutex
+	enabled   bool
+	interval  time.Duration
+	ticker    *time.Ticker
+	stopCh    chan struct{}
+	isRunning bool
+	service   *MultiDeviceService
+	mutex     sync.RWMutex
 }
 
 // NewMultiDeviceService 创建多设备管理服务
@@ -169,8 +169,8 @@ func (mds *MultiDeviceService) RegisterVLMDevice(ctx context.Context, request Re
 				Config:       request.HardwareConfig.LEDConfig,
 			},
 			GratingDriver: entity.GratingDriverInfo{
-				Enabled:      request.HardwareConfig.GratingEnabled,
-				SensorCount:  request.HardwareConfig.GratingSensorCount,
+				Enabled:     request.HardwareConfig.GratingEnabled,
+				SensorCount: request.HardwareConfig.GratingSensorCount,
 				MeasurementRange: entity.MeasurementRange{
 					MinHeight: request.HardwareConfig.GratingMinHeight,
 					MaxHeight: request.HardwareConfig.GratingMaxHeight,
@@ -598,9 +598,9 @@ func (hm *HeartbeatManager) performHeartbeatCheck() {
 
 			// 记录离线事件
 			offlineData := map[string]interface{}{
-				"event": "device_offline",
+				"event":          "device_offline",
 				"last_heartbeat": device.LastHeartbeat,
-				"offline_time": time.Now(),
+				"offline_time":   time.Now(),
 			}
 			hm.service.deviceManager.AddOfflineData(deviceID, entity.OfflineDataTypeAlerts, offlineData)
 		}
@@ -670,13 +670,13 @@ func (ss *SyncScheduler) performSync() {
 // 请求和响应类型定义
 
 type RegisterVLMDeviceRequest struct {
-	DeviceID        string                 `json:"device_id"`
-	DeviceName      string                 `json:"device_name"`
-	SerialNumber    string                 `json:"serial_number"`
-	Location        string                 `json:"location"`
-	NetworkInfo     NetworkInfoRequest     `json:"network_info"`
-	HardwareConfig  HardwareConfigRequest  `json:"hardware_config"`
-	MaxConnections  int                    `json:"max_connections"`
+	DeviceID       string                `json:"device_id"`
+	DeviceName     string                `json:"device_name"`
+	SerialNumber   string                `json:"serial_number"`
+	Location       string                `json:"location"`
+	NetworkInfo    NetworkInfoRequest    `json:"network_info"`
+	HardwareConfig HardwareConfigRequest `json:"hardware_config"`
+	MaxConnections int                   `json:"max_connections"`
 }
 
 type NetworkInfoRequest struct {
@@ -686,25 +686,25 @@ type NetworkInfoRequest struct {
 }
 
 type HardwareConfigRequest struct {
-	PLCEnabled         bool                   `json:"plc_enabled"`
-	PLCIPAddress       string                 `json:"plc_ip_address"`
-	PLCPort            int                    `json:"plc_port"`
-	PLCConfig          map[string]interface{} `json:"plc_config"`
-	LaserEnabled       bool                   `json:"laser_enabled"`
-	LaserAddress       string                 `json:"laser_address"`
-	LaserPrecision     float64                `json:"laser_precision"`
-	LaserConfig        map[string]interface{} `json:"laser_config"`
-	LEDEnabled         bool                   `json:"led_enabled"`
-	LEDDisplayCount    int                    `json:"led_display_count"`
-	LEDMaxChars        int                    `json:"led_max_chars"`
-	LEDConfig          map[string]interface{} `json:"led_config"`
-	GratingEnabled     bool                   `json:"grating_enabled"`
-	GratingSensorCount int                    `json:"grating_sensor_count"`
-	GratingMinHeight   float64                `json:"grating_min_height"`
-	GratingMaxHeight   float64                `json:"grating_max_height"`
-	GratingAccuracy    float64                `json:"grating_accuracy"`
-	GratingSamplingRate int                   `json:"grating_sampling_rate"`
-	GratingConfig      map[string]interface{} `json:"grating_config"`
+	PLCEnabled          bool                   `json:"plc_enabled"`
+	PLCIPAddress        string                 `json:"plc_ip_address"`
+	PLCPort             int                    `json:"plc_port"`
+	PLCConfig           map[string]interface{} `json:"plc_config"`
+	LaserEnabled        bool                   `json:"laser_enabled"`
+	LaserAddress        string                 `json:"laser_address"`
+	LaserPrecision      float64                `json:"laser_precision"`
+	LaserConfig         map[string]interface{} `json:"laser_config"`
+	LEDEnabled          bool                   `json:"led_enabled"`
+	LEDDisplayCount     int                    `json:"led_display_count"`
+	LEDMaxChars         int                    `json:"led_max_chars"`
+	LEDConfig           map[string]interface{} `json:"led_config"`
+	GratingEnabled      bool                   `json:"grating_enabled"`
+	GratingSensorCount  int                    `json:"grating_sensor_count"`
+	GratingMinHeight    float64                `json:"grating_min_height"`
+	GratingMaxHeight    float64                `json:"grating_max_height"`
+	GratingAccuracy     float64                `json:"grating_accuracy"`
+	GratingSamplingRate int                    `json:"grating_sampling_rate"`
+	GratingConfig       map[string]interface{} `json:"grating_config"`
 }
 
 type RegisterVLMDeviceResponse struct {
@@ -776,28 +776,39 @@ func NewGratingController() GratingController {
 }
 
 type DefaultLaserController struct{}
+
 func (c *DefaultLaserController) Connect(config map[string]interface{}) error { return nil }
-func (c *DefaultLaserController) Disconnect() error { return nil }
-func (c *DefaultLaserController) Calibrate() error { return nil }
-func (c *DefaultLaserController) GetPosition(pointID string) (x, y float64, err error) { return 0, 0, nil }
+func (c *DefaultLaserController) Disconnect() error                           { return nil }
+func (c *DefaultLaserController) Calibrate() error                            { return nil }
+func (c *DefaultLaserController) GetPosition(pointID string) (x, y float64, err error) {
+	return 0, 0, nil
+}
 func (c *DefaultLaserController) SetPosition(pointID string, x, y float64) error { return nil }
-func (c *DefaultLaserController) IsConnected() bool { return true }
-func (c *DefaultLaserController) GetStatus() entity.DriverStatus { return entity.DriverStatusConnected }
+func (c *DefaultLaserController) IsConnected() bool                              { return true }
+func (c *DefaultLaserController) GetStatus() entity.DriverStatus                 { return entity.DriverStatusConnected }
 
 type DefaultLEDController struct{}
+
 func (c *DefaultLEDController) Connect(config map[string]interface{}) error { return nil }
-func (c *DefaultLEDController) Disconnect() error { return nil }
-func (c *DefaultLEDController) DisplayText(displayID string, text string, mode entity.LEDDisplayMode) error { return nil }
-func (c *DefaultLEDController) ClearDisplay(displayID string) error { return nil }
+func (c *DefaultLEDController) Disconnect() error                           { return nil }
+func (c *DefaultLEDController) DisplayText(displayID string, text string, mode entity.LEDDisplayMode) error {
+	return nil
+}
+func (c *DefaultLEDController) ClearDisplay(displayID string) error                  { return nil }
 func (c *DefaultLEDController) SetBrightness(displayID string, brightness int) error { return nil }
-func (c *DefaultLEDController) IsConnected() bool { return true }
-func (c *DefaultLEDController) GetStatus() entity.DriverStatus { return entity.DriverStatusConnected }
+func (c *DefaultLEDController) IsConnected() bool                                    { return true }
+func (c *DefaultLEDController) GetStatus() entity.DriverStatus                       { return entity.DriverStatusConnected }
 
 type DefaultGratingController struct{}
+
 func (c *DefaultGratingController) Connect(config map[string]interface{}) error { return nil }
-func (c *DefaultGratingController) Disconnect() error { return nil }
-func (c *DefaultGratingController) MeasureHeight(sensorID string) (height float64, err error) { return 45.8, nil }
-func (c *DefaultGratingController) Calibrate(sensorID string) error { return nil }
+func (c *DefaultGratingController) Disconnect() error                           { return nil }
+func (c *DefaultGratingController) MeasureHeight(sensorID string) (height float64, err error) {
+	return 45.8, nil
+}
+func (c *DefaultGratingController) Calibrate(sensorID string) error         { return nil }
 func (c *DefaultGratingController) GetMeasurementRange() (min, max float64) { return 0, 2000 }
-func (c *DefaultGratingController) IsConnected() bool { return true }
-func (c *DefaultGratingController) GetStatus() entity.DriverStatus { return entity.DriverStatusConnected }
+func (c *DefaultGratingController) IsConnected() bool                       { return true }
+func (c *DefaultGratingController) GetStatus() entity.DriverStatus {
+	return entity.DriverStatusConnected
+}

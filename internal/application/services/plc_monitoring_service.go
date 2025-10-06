@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"go-backend/internal/domain/plc/entity"
 	corerepository "go-backend/internal/domain/core/repository"
+	"go-backend/internal/domain/plc/entity"
 	plcrepository "go-backend/internal/domain/plc/repository"
 	"go-backend/internal/infrastructure/events"
 	"go-backend/internal/infrastructure/logging"

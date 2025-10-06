@@ -200,6 +200,13 @@ benchmark:
 	$(GOTEST) -bench=. -benchmem ./...
 	@echo "Benchmarks complete"
 
+# Check for resource leaks
+check-leaks:
+	@echo "Checking for resource leaks..."
+	@chmod +x ./scripts/check_resource_leaks.sh
+	@./scripts/check_resource_leaks.sh
+	@echo "Resource leak check complete"
+
 # Update dependencies
 update:
 	@echo "Updating dependencies..."
@@ -233,5 +240,6 @@ help:
 	@echo "  lint               - Lint code (requires golangci-lint)"
 	@echo "  security           - Run security scan (requires gosec)"
 	@echo "  benchmark          - Run benchmark tests"
+	@echo "  check-leaks        - Check for resource leaks"
 	@echo "  update             - Update dependencies"
 	@echo "  help               - Show this help message"

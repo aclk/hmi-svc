@@ -408,9 +408,9 @@ func TestMachineApplicationService_OperateMachine_MoveOperation(t *testing.T) {
 	mockTxManager.On("WithTransaction", ctx, mock.AnythingOfType("func(context.Context) error")).Return(nil)
 
 	cmd := &OperateMachineCommand{
-		MachineID:  "machine_001",
-		Operation:  "move",
-		UserID:     "user_123",
+		MachineID: "machine_001",
+		Operation: "move",
+		UserID:    "user_123",
 		Parameters: map[string]interface{}{
 			"target_position": 10,
 		},
@@ -428,4 +428,3 @@ func TestMachineApplicationService_OperateMachine_MoveOperation(t *testing.T) {
 
 	mockTxManager.AssertExpectations(t)
 }
-

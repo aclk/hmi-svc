@@ -84,7 +84,7 @@ func (s *AlarmManagementService) CreateAlarm(ctx context.Context, cmd *CreateAla
 
 // AcknowledgeAlarmCommand 确认告警命令
 type AcknowledgeAlarmCommand struct {
-	AlarmID       uint   `json:"alarm_id" validate:"required"`
+	AlarmID        uint   `json:"alarm_id" validate:"required"`
 	AcknowledgedBy string `json:"acknowledged_by" validate:"required"`
 	AckNotes       string `json:"ack_notes"`
 }
@@ -124,8 +124,8 @@ func (s *AlarmManagementService) AcknowledgeAlarm(ctx context.Context, cmd *Ackn
 
 // ClearAlarmCommand 清除告警命令
 type ClearAlarmCommand struct {
-	AlarmID   uint   `json:"alarm_id" validate:"required"`
-	ClearedBy string `json:"cleared_by" validate:"required"`
+	AlarmID    uint   `json:"alarm_id" validate:"required"`
+	ClearedBy  string `json:"cleared_by" validate:"required"`
 	ClearNotes string `json:"clear_notes"`
 }
 
@@ -307,10 +307,10 @@ func (s *AlarmManagementService) GetAlarmStatistics(ctx context.Context) (map[st
 	}
 
 	stats := map[string]interface{}{
-		"total":          len(alarms),
-		"active":         0,
-		"acknowledged":   0,
-		"cleared":        0,
+		"total":        len(alarms),
+		"active":       0,
+		"acknowledged": 0,
+		"cleared":      0,
 		"by_level": map[string]int{
 			"critical": 0,
 			"error":    0,

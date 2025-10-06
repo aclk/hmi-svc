@@ -757,4 +757,3 @@ func TestAuthenticationService_ResetPassword_InvalidateSessionsError(t *testing.
 	mockUserRepo.AssertExpectations(t)
 	mockSessionRepo.AssertExpectations(t)
 }
-

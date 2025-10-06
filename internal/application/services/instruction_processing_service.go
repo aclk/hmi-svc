@@ -264,12 +264,12 @@ func (s *InstructionProcessingService) GetInstruction(ctx context.Context, instr
 
 // ListInstructionsQuery 指令列表查询
 type ListInstructionsQuery struct {
-	Type     *entity.InstructionType `json:"type"`
+	Type     *entity.InstructionType   `json:"type"`
 	Status   *entity.InstructionStatus `json:"status"`
-	TrayCode string                  `json:"tray_code"`
-	ExportID *int                    `json:"export_id"`
-	Page     int                     `json:"page" validate:"min=1"`
-	PageSize int                     `json:"page_size" validate:"min=1,max=100"`
+	TrayCode string                    `json:"tray_code"`
+	ExportID *int                      `json:"export_id"`
+	Page     int                       `json:"page" validate:"min=1"`
+	PageSize int                       `json:"page_size" validate:"min=1,max=100"`
 }
 
 // ListInstructionsResult 指令列表结果

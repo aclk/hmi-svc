@@ -32,9 +32,9 @@ func NewMachineApplicationService(
 
 // OperateMachineCommand 操作机器命令
 type OperateMachineCommand struct {
-	MachineID string                 `json:"machine_id" validate:"required"`
-	Operation string                 `json:"operation" validate:"required"`
-	UserID    string                 `json:"user_id" validate:"required"`
+	MachineID  string                 `json:"machine_id" validate:"required"`
+	Operation  string                 `json:"operation" validate:"required"`
+	UserID     string                 `json:"user_id" validate:"required"`
 	Parameters map[string]interface{} `json:"parameters"`
 }
 
@@ -173,19 +173,19 @@ type GetMachineStatusQuery struct {
 
 // MachineStatusDTO 机器状态DTO
 type MachineStatusDTO struct {
-	MachineID       string                 `json:"machine_id"`
-	Name            string                 `json:"name"`
-	Type            string                 `json:"type"`
-	Status          string                 `json:"status"`
-	Position        PositionDTO            `json:"position"`
-	IsConnected     bool                   `json:"is_connected"`
-	LastHeartbeat   *time.Time             `json:"last_heartbeat,omitempty"`
-	CurrentOperation *string               `json:"current_operation,omitempty"`
-	ErrorMessage    *string                `json:"error_message,omitempty"`
-	Sensors         map[string]SensorDTO   `json:"sensors"`
-	Configuration   map[string]interface{} `json:"configuration"`
-	Statistics      MachineStatisticsDTO   `json:"statistics"`
-	LastUpdate      time.Time              `json:"last_update"`
+	MachineID        string                 `json:"machine_id"`
+	Name             string                 `json:"name"`
+	Type             string                 `json:"type"`
+	Status           string                 `json:"status"`
+	Position         PositionDTO            `json:"position"`
+	IsConnected      bool                   `json:"is_connected"`
+	LastHeartbeat    *time.Time             `json:"last_heartbeat,omitempty"`
+	CurrentOperation *string                `json:"current_operation,omitempty"`
+	ErrorMessage     *string                `json:"error_message,omitempty"`
+	Sensors          map[string]SensorDTO   `json:"sensors"`
+	Configuration    map[string]interface{} `json:"configuration"`
+	Statistics       MachineStatisticsDTO   `json:"statistics"`
+	LastUpdate       time.Time              `json:"last_update"`
 }
 
 // PositionDTO 位置DTO
@@ -209,13 +209,13 @@ type SensorDTO struct {
 
 // MachineStatisticsDTO 机器统计DTO
 type MachineStatisticsDTO struct {
-	OperationCount  int64         `json:"operation_count"`
-	SuccessCount    int64         `json:"success_count"`
-	ErrorCount      int64         `json:"error_count"`
-	TotalUptime     time.Duration `json:"total_uptime"`
-	TotalDowntime   time.Duration `json:"total_downtime"`
-	AverageOpTime   time.Duration `json:"average_op_time"`
-	LastOpTime      *time.Time    `json:"last_op_time,omitempty"`
+	OperationCount int64         `json:"operation_count"`
+	SuccessCount   int64         `json:"success_count"`
+	ErrorCount     int64         `json:"error_count"`
+	TotalUptime    time.Duration `json:"total_uptime"`
+	TotalDowntime  time.Duration `json:"total_downtime"`
+	AverageOpTime  time.Duration `json:"average_op_time"`
+	LastOpTime     *time.Time    `json:"last_op_time,omitempty"`
 }
 
 // GetMachineStatus 获取机器状态
@@ -228,19 +228,19 @@ func (s *MachineApplicationService) GetMachineStatus(ctx context.Context, query 
 	lastOpTime := now.Add(-2 * time.Minute)
 
 	status := &MachineStatusDTO{
-		MachineID:   query.MachineID,
-		Name:        "VLM机器-01",
-		Type:        "vertical_lift_module",
-		Status:      "running",
+		MachineID: query.MachineID,
+		Name:      "VLM机器-01",
+		Type:      "vertical_lift_module",
+		Status:    "running",
 		Position: PositionDTO{
 			X: 100.5,
 			Y: 200.3,
 			Z: 50.0,
 		},
-		IsConnected:     true,
-		LastHeartbeat:   &lastHeartbeat,
+		IsConnected:      true,
+		LastHeartbeat:    &lastHeartbeat,
 		CurrentOperation: stringPtr("idle"),
-		ErrorMessage:    nil,
+		ErrorMessage:     nil,
 		Sensors: map[string]SensorDTO{
 			"position_x": {
 				Name:        "X轴位置",
@@ -284,19 +284,19 @@ func (s *MachineApplicationService) GetMachineStatus(ctx context.Context, query 
 			},
 		},
 		Configuration: map[string]interface{}{
-			"max_speed":       1000,
-			"acceleration":    500,
-			"plc_address":     "192.168.1.100",
+			"max_speed":        1000,
+			"acceleration":     500,
+			"plc_address":      "192.168.1.100",
 			"polling_interval": 100,
 		},
 		Statistics: MachineStatisticsDTO{
-			OperationCount:  1250,
-			SuccessCount:    1230,
-			ErrorCount:      20,
-			TotalUptime:     48 * time.Hour,
-			TotalDowntime:   2 * time.Hour,
-			AverageOpTime:   3 * time.Second,
-			LastOpTime:      &lastOpTime,
+			OperationCount: 1250,
+			SuccessCount:   1230,
+			ErrorCount:     20,
+			TotalUptime:    48 * time.Hour,
+			TotalDowntime:  2 * time.Hour,
+			AverageOpTime:  3 * time.Second,
+			LastOpTime:     &lastOpTime,
 		},
 		LastUpdate: now,
 	}

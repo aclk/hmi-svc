@@ -25,7 +25,9 @@ const (
 func (c *Client) readPump(hub *Hub) {
 	defer func() {
 		hub.unregister <- c
-		c.conn.Close()
+		if err := c.conn.Close(); err != nil {
+			log.Printf("WebSocket连接关闭失败: %v", err)
+		}
 	}()
 
 	// 设置消息大小限制
@@ -63,7 +65,9 @@ func (c *Client) writePump(hub *Hub) {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
-		c.conn.Close()
+		if err := c.conn.Close(); err != nil {
+			log.Printf("WebSocket连接关闭失败: %v", err)
+		}
 	}()
 
 	for {

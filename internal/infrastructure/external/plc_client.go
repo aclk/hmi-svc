@@ -117,7 +117,12 @@ func (c *ModbusPLCClient) Disconnect() error {
 	}
 
 	if c.handler != nil {
-		c.handler.Close()
+		if err := c.handler.Close(); err != nil {
+			c.logger.Error(context.Background(), "Failed to close PLC handler", err,
+				"address", c.status.Address,
+			)
+			return fmt.Errorf("failed to close PLC handler: %w", err)
+		}
 	}
 
 	c.connected = false
