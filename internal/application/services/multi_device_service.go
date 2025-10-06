@@ -656,7 +656,10 @@ func (ss *SyncScheduler) run() {
 
 // performSync 执行同步
 func (ss *SyncScheduler) performSync() {
-	ctx := context.Background()
+	// 使用带超时的context,避免同步任务无限期阻塞
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
 	err := ss.service.deviceManager.SyncOfflineDataToUpstream(ctx)
 	if err != nil {
 		// 记录同步错误

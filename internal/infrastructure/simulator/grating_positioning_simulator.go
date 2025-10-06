@@ -108,6 +108,8 @@ type GratingPositioningStatus struct {
 }
 
 // NewGratingPositioningSimulator 创建光栅定位模拟器
+// 注意: 模拟器是长期运行的服务,使用Background context作为根context是合理的
+// 未来重构建议: 添加接收父context参数的构造方法
 func NewGratingPositioningSimulator(id, name, address string, port int, axis string, logger types.Logger) *GratingPositioningSimulator {
 	ctx, cancel := context.WithCancel(context.Background())
 

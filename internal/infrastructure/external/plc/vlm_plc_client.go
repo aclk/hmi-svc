@@ -559,9 +559,11 @@ func (c *VLMPLCClient) executeTrayCommand(cmd PLCCommand) error {
 
 	// 记录寄存器操作详细日志
 	if c.registerMap != nil {
-		ctx := context.Background()
-		businessContext := c.registerMap.GetOperationContext(ctx, "M", address, "write")
-		c.registerMap.LogRegisterOperation(ctx, "写入", "M", address, 10, data, businessContext)
+		// 使用带超时的context进行日志记录,避免阻塞命令执行
+		logCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		businessContext := c.registerMap.GetOperationContext(logCtx, "M", address, "write")
+		c.registerMap.LogRegisterOperation(logCtx, "写入", "M", address, 10, data, businessContext)
 	}
 
 	_, err := c.client.WriteMultipleRegisters(address, 10, uint16SliceToBytes(data))
@@ -639,12 +641,15 @@ func (c *VLMPLCClient) executeSystemCommand(cmd PLCCommand) error {
 }
 
 // heartbeatWorker 心跳工作器
+// 注意: 这是一个长期运行的goroutine,应该接收context参数
+// 为保持向后兼容,暂时使用Background context,但建议未来重构为接收context参数
 func (c *VLMPLCClient) heartbeatWorker() {
 	ticker := time.NewTicker(c.config.HeartbeatInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
 		if c.IsConnected() {
+			// 每次心跳使用独立的超时context
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, err := c.GetSystemStatus(ctx)
 			cancel()

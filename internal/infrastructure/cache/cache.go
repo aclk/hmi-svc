@@ -83,8 +83,9 @@ func (c *InMemoryCache) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 
 	if item.IsExpired() {
-		// 异步删除过期项
-		go c.Delete(context.Background(), key)
+		// 异步删除过期项 - 使用context.WithoutCancel分离生命周期
+		// 即使父context被取消,异步清理操作仍应继续完成
+		go c.Delete(context.WithoutCancel(ctx), key)
 		c.updateMetrics(func(m *CacheMetrics) {
 			m.Misses++
 			m.updateHitRatio()
@@ -158,7 +159,8 @@ func (c *InMemoryCache) Exists(ctx context.Context, key string) (bool, error) {
 	}
 
 	if item.IsExpired() {
-		go c.Delete(context.Background(), key)
+		// 使用context.WithoutCancel分离生命周期,确保异步清理完成
+		go c.Delete(context.WithoutCancel(ctx), key)
 		return false, nil
 	}
 
@@ -225,7 +227,10 @@ func (c *InMemoryCache) Ping(ctx context.Context) error {
 
 // Close 关闭缓存
 func (c *InMemoryCache) Close() error {
-	c.Clear(context.Background())
+	// 使用带超时的context执行清理,避免无限期阻塞
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.Clear(ctx)
 	return nil
 }
 

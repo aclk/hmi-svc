@@ -43,6 +43,8 @@ type DeviceSimulatorManager struct {
 }
 
 // NewDeviceSimulatorManager 创建设备模拟器管理器
+// 注意: 管理器是长期运行的服务,使用Background context作为根context是合理的
+// 未来重构建议: 添加接收父context参数的构造方法
 func NewDeviceSimulatorManager(logger types.Logger) *DeviceSimulatorManager {
 	ctx, cancel := context.WithCancel(context.Background())
 

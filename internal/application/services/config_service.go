@@ -168,7 +168,6 @@ type CapabilityOverrideRequest struct {
 
 // UpsertCustomerCapability applies a customer-specific capability override and returns the refreshed summary.
 func (s *ConfigService) UpsertCustomerCapability(ctx context.Context, capabilityID string, req CapabilityOverrideRequest) (CapabilitySummary, error) {
-	_ = ctx
 	if req.Remove {
 		s.config.RemoveCustomerCapabilityOverride(req.CustomerID, capabilityID)
 	} else {
@@ -178,7 +177,8 @@ func (s *ConfigService) UpsertCustomerCapability(ctx context.Context, capability
 		}
 	}
 
-	summaries := s.ListCapabilities(context.Background(), req.CustomerID)
+	// 使用传入的context而不是创建新的Background context
+	summaries := s.ListCapabilities(ctx, req.CustomerID)
 	for _, summary := range summaries {
 		if summary.ID == capabilityID {
 			return summary, nil
