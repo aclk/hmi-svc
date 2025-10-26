@@ -1,0 +1,419 @@
+name: VLM HMI Production Deployment
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+      version:
+        description: 'Version to deploy'
+        required: false
+        type: string
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: vlm-hmi
+  NAMESPACE: vlm-hmi
+
+jobs:
+  # 代码质量检查
+  quality-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Lint code
+        run: |
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+          golangci-lint run -v
+
+      - name: Security scan
+        run: |
+          go install github.com/securecodewarrior/gosec/v2/cmd/gosec@latest
+          gosec ./...
+
+      - name: Check for vulnerabilities
+        run: |
+          go list -json -m all | nancy sleuth
+
+  # 单元测试
+  unit-tests:
+    runs-on: ubuntu-latest
+    needs: quality-check
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Run unit tests
+        run: |
+          make -f Makefile.test test-unit
+
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v3
+        with:
+          file: ./coverage/unit_coverage.out
+          flags: unit-tests
+
+  # 集成测试
+  integration-tests:
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vlm_hmi_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Run integration tests
+        run: |
+          make -f Makefile.test test-integration
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/vlm_hmi_test?sslmode=disable
+          REDIS_URL: redis://localhost:6379
+
+      - name: Upload integration coverage
+        uses: codecov/codecov-action@v3
+        with:
+          file: ./coverage/integration_coverage.out
+          flags: integration-tests
+
+  # 构建和推送Docker镜像
+  build-images:
+    runs-on: ubuntu-latest
+    needs: integration-tests
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    outputs:
+      backend-image: ${{ steps.backend.outputs.image }}
+      frontend-image: ${{ steps.frontend.outputs.image }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=sha,prefix={{branch}}-
+
+      - name: Build and push backend image
+        id: backend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./deployments/docker
+          file: ./deployments/docker/Dockerfile.backend
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push frontend image
+        id: frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ../vlm-hmi-modern
+          file: ./deployments/docker/Dockerfile.frontend
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 安全扫描
+  security-scan:
+    runs-on: ubuntu-latest
+    needs: build-images
+    steps:
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ needs.build-images.outputs.backend-image }}
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy scan results
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  # 部署到staging环境
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build-images, security-scan]
+    if: github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch'
+    environment: staging
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl
+        run: |
+          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Deploy to staging
+        run: |
+          ./deployments/scripts/blue-green-deploy.sh \
+            --environment staging \
+            --tag ${{ github.sha }} \
+            --namespace ${{ env.NAMESPACE }}-staging
+
+      - name: Run smoke tests
+        run: |
+          ./deployments/scripts/smoke-tests.sh \
+            --environment staging \
+            --namespace ${{ env.NAMESPACE }}-staging
+
+      - name: Health check
+        run: |
+          ./deployments/scripts/health-check.sh \
+            --environment staging \
+            --namespace ${{ env.NAMESPACE }}-staging
+
+  # 部署到生产环境
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: [build-images, security-scan, deploy-staging]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: production
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl
+        run: |
+          echo "${{ secrets.PROD_KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Run pre-deployment checks
+        run: |
+          ./deployments/scripts/pre-deploy-checks.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Deploy to production
+        run: |
+          ./deployments/scripts/blue-green-deploy.sh \
+            --environment production \
+            --tag ${{ github.ref_name }} \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Run comprehensive health checks
+        run: |
+          ./deployments/scripts/comprehensive-health-check.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Run load tests
+        run: |
+          ./deployments/scripts/load-tests.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Generate deployment report
+        run: |
+          ./deployments/scripts/generate-deployment-report.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }} \
+            --version ${{ github.ref_name }}
+
+      - name: Notify deployment status
+        uses: 8398a7/action-slack@v3
+        if: always()
+        with:
+          status: ${{ job.status }}
+          channel: '#deployments'
+          text: |
+            🚀 VLM HMI Production Deployment
+
+            Status: ${{ job.status }}
+            Version: ${{ github.ref_name }}
+            Commit: ${{ github.sha }}
+
+            📊 Deployment Summary:
+            - Backend Image: ${{ needs.build-images.outputs.backend-image }}
+            - Frontend Image: ${{ needs.build-images.outputs.frontend-image }}
+            - Environment: production
+            - Namespace: ${{ env.NAMESPACE }}
+
+            ${{ job.status == 'success' && '✅ Deployment completed successfully!' || '❌ Deployment failed!' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # 部署后验证
+  post-deploy-validation:
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl
+        run: |
+          echo "${{ secrets.PROD_KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Run post-deployment validation
+        run: |
+          ./deployments/scripts/post-deploy-validation.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Performance monitoring setup
+        run: |
+          ./deployments/scripts/setup-monitoring.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Backup deployment
+        run: |
+          ./deployments/scripts/backup-deployment.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+  # 回滚处理
+  rollback:
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: failure() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: production
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl
+        run: |
+          echo "${{ secrets.PROD_KUBE_CONFIG }}" | base64-d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Execute rollback
+        run: |
+          ./deployments/scripts/rollback.sh \
+            --environment production \
+            --namespace ${{ env.NAMESPACE }}
+
+      - name: Notify rollback
+        uses: 8398a7/action-slack@v3
+        with:
+          status: failure
+          channel: '#alerts'
+          text: |
+            🚨 PRODUCTION ROLLBACK TRIGGERED
+
+            Version: ${{ github.ref_name }}
+            Commit: ${{ github.sha }}
+            Environment: production
+
+            Automatic rollback has been executed. Please investigate the issue and fix before redeploying.
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.ALERT_SLACK_WEBHOOK_URL }}
+
+  # 清理
+  cleanup:
+    runs-on: ubuntu-latest
+    needs: [deploy-production, post-deploy-validation]
+    if: always()
+    steps:
+      - name: Cleanup old images
+        run: |
+          # 清理旧的Docker镜像
+          docker system prune -f
+
+          # 清理旧的Kubernetes资源（保留最近5个版本）
+          kubectl get deployments -n ${{ env.NAMESPACE }} -o custom-columns='NAME:.metadata.annotations.deployment\.kubernetes\.io/revision' | \
+          tail -n +6 | \
+            awk '{print $1}' | \
+            xargs -I {} kubectl delete deployment {} -n ${{ env.NAMESPACE }} --ignore-not-found=true
+
+      - name: Cleanup logs
+        run: |
+          # 清理旧的部署日志
+          find ./deployments/logs -name "*.log" -mtime +30 -delete

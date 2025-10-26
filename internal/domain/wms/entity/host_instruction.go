@@ -131,8 +131,13 @@ func (h *HostInstruction) CanRetry() bool {
 // MarkAsQueued 标记为已入队
 func (h *HostInstruction) MarkAsQueued() {
 	h.Status = InstructionStatusQueued
+	h.ExecuteProgress = 0
+	h.ErrorCode = ""
+	h.ErrorMessage = ""
 	now := time.Now()
 	h.QueuedAt = &now
+	h.StartedAt = nil
+	h.CompletedAt = nil
 }
 
 // MarkAsExecuting 标记为执行中
@@ -163,6 +168,8 @@ func (h *HostInstruction) MarkAsFailed(errorCode, errorMessage string) {
 // MarkAsCancelled 标记为已取消
 func (h *HostInstruction) MarkAsCancelled() {
 	h.Status = InstructionStatusCancelled
+	h.ErrorCode = ""
+	h.ErrorMessage = ""
 	now := time.Now()
 	h.CompletedAt = &now
 }
@@ -170,7 +177,18 @@ func (h *HostInstruction) MarkAsCancelled() {
 // IncrementRetry 增加重试次数
 func (h *HostInstruction) IncrementRetry() {
 	h.RetryCount++
+	h.ResetToPending()
+}
+
+// ResetToPending 重置为待执行状态
+func (h *HostInstruction) ResetToPending() {
 	h.Status = InstructionStatusPending
+	h.ExecuteProgress = 0
+	h.ErrorCode = ""
+	h.ErrorMessage = ""
+	h.StartedAt = nil
+	h.CompletedAt = nil
+	h.QueuedAt = nil
 }
 
 // UpdateProgress 更新进度

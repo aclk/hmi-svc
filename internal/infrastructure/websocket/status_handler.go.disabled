@@ -1,0 +1,577 @@
+package websocket
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"go-backend/internal/shared/types"
+	"github.com/gorilla/websocket"
+)
+
+// RunningStatusHandler 运行状态处理器
+type RunningStatusHandler struct {
+	logger      types.Logger
+	sessions    map[string]*StatusSession
+	mutex       sync.RWMutex
+	config      *StatusConfig
+	systemSvc   SystemService
+	deviceSvc   DeviceService
+	tickers     map[string]*time.Ticker
+}
+
+// StatusConfig 状态监控配置
+type StatusConfig struct {
+	DefaultInterval   time.Duration `json:"defaultInterval"`   // 默认轮询间隔
+	MaxSessions       int           `json:"maxSessions"`       // 最大会话数
+	MaxHistoryRecords int           `json:"maxHistoryRecords"` // 最大历史记录数
+	DataRetention     time.Duration `json:"dataRetention"`     // 数据保留时间
+	EnableCompression bool          `json:"enableCompression"` // 是否启用压缩
+}
+
+// StatusSession 状态监控会话
+type StatusSession struct {
+	SessionID       string                 `json:"sessionId"`       // 会话ID
+	ClientID        string                 `json:"clientId"`        // 客户端ID
+	Request         *RunningStatusRequest  `json:"request"`         // 监控请求
+	SubscriptionActive bool                `json:"subscriptionActive"` // 订阅是否活跃
+	LastUpdate      time.Time              `json:"lastUpdate"`      // 最后更新时间
+	DataHistory     []RunningStatusResponse `json:"dataHistory"`     // 数据历史
+	CreatedAt       time.Time              `json:"createdAt"`       // 创建时间
+	Metadata        map[string]interface{} `json:"metadata"`        // 元数据
+}
+
+// SystemService 系统服务接口
+type SystemService interface {
+	GetSystemStatus() (*SystemStatusInfo, error)
+	GetPerformanceMetrics() (map[string]interface{}, error)
+	GetActiveAlerts() ([]StatusAlert, error)
+	GetSystemLoad() (float64, error)
+}
+
+
+// NewRunningStatusHandler 创建运行状态处理器
+func NewRunningStatusHandler(logger types.Logger) *RunningStatusHandler {
+	config := &StatusConfig{
+		DefaultInterval:   30 * time.Second,
+		MaxSessions:       100,
+		MaxHistoryRecords: 1000,
+		DataRetention:     24 * time.Hour,
+		EnableCompression: true,
+	}
+
+	handler := &RunningStatusHandler{
+		logger:    logger,
+		sessions:  make(map[string]*StatusSession),
+		config:    config,
+		tickers:   make(map[string]*time.Ticker),
+	}
+
+	// 启动清理器
+	go handler.sessionCleaner()
+
+	return handler
+}
+
+// SetSystemService 设置系统服务
+func (h *RunningStatusHandler) SetSystemService(systemSvc SystemService) {
+	h.systemSvc = systemSvc
+}
+
+// SetDeviceService 设置设备服务
+func (h *RunningStatusHandler) SetDeviceService(deviceSvc DeviceService) {
+	h.deviceSvc = deviceSvc
+}
+
+// HandleMessage 处理状态监控消息
+func (h *RunningStatusHandler) HandleMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	// 解析请求
+	var request WSRequest
+	if err := json.Unmarshal(msg.Data, &request); err != nil {
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "请求格式错误", err.Error()))
+		return
+	}
+
+	switch request.Action {
+	case "start":
+		h.handleStartMonitoring(conn, session, &request, msg.RequestID)
+	case "stop":
+		h.handleStopMonitoring(conn, session, &request, msg.RequestID)
+	case "status":
+		h.handleGetStatus(conn, session, &request, msg.RequestID)
+	case "configure":
+		h.handleConfigureMonitoring(conn, session, &request, msg.RequestID)
+	case "history":
+		h.handleGetHistory(conn, session, &request, msg.RequestID)
+	default:
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "未知操作", ""))
+	}
+}
+
+// handleStartMonitoring 处理开始监控
+func (h *RunningStatusHandler) handleStartMonitoring(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	// 解析监控请求
+	var statusRequest RunningStatusRequest
+	requestData, _ := json.Marshal(request.Params)
+	if err := json.Unmarshal(requestData, &statusRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "监控请求格式错误", err.Error()))
+		return
+	}
+
+	// 验证请求
+	if err := h.validateStatusRequest(&statusRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "请求验证失败", err.Error()))
+		return
+	}
+
+	// 检查会话数限制
+	h.mutex.RLock()
+	if len(h.sessions) >= h.config.MaxSessions {
+		h.mutex.RUnlock()
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeTimeout, "系统繁忙", "监控会话数已达上限"))
+		return
+	}
+	h.mutex.RUnlock()
+
+	// 生成会话ID
+	statusSessionID := GenerateRequestID()
+
+	// 创建状态监控会话
+	statusSession := &StatusSession{
+		SessionID:          statusSessionID,
+		ClientID:           session.ClientID,
+		Request:            &statusRequest,
+		SubscriptionActive: true,
+		LastUpdate:         time.Now(),
+		DataHistory:        make([]RunningStatusResponse, 0),
+		CreatedAt:          time.Now(),
+		Metadata:           make(map[string]interface{}),
+	}
+
+	// 保存会话
+	h.mutex.Lock()
+	h.sessions[statusSessionID] = statusSession
+	h.mutex.Unlock()
+
+	// 启动数据收集
+	go h.startDataCollection(statusSession)
+
+	// 立即发送一次数据
+	if response := h.collectStatusData(statusSession); response != nil {
+		h.sendStatusResponse(conn, requestID, response)
+		statusSession.DataHistory = append(statusSession.DataHistory, *response)
+	}
+
+	// 返回成功响应
+	response := CreateWSResponse(requestID, MessageTypeRunningStatus, true, map[string]interface{}{
+		"sessionId":   statusSessionID,
+		"interval":    statusRequest.Interval,
+		"deviceCount": len(statusRequest.DeviceIDs),
+		"metrics":     statusRequest.Metrics,
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("状态监控已启动", map[string]interface{}{
+		"session_id":     statusSessionID,
+		"client_id":      session.ClientID,
+		"interval":       statusRequest.Interval,
+		"device_count":   len(statusRequest.DeviceIDs),
+	})
+}
+
+// handleStopMonitoring 处理停止监控
+func (h *RunningStatusHandler) handleStopMonitoring(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少会话ID", ""))
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	statusSession, exists := h.sessions[sessionID]
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "监控会话不存在", ""))
+		return
+	}
+
+	// 停止数据收集
+	statusSession.SubscriptionActive = false
+
+	// 停止定时器
+	if ticker, exists := h.tickers[sessionID]; exists {
+		ticker.Stop()
+		delete(h.tickers, sessionID)
+	}
+
+	response := CreateWSResponse(requestID, MessageTypeRunningStatus, true, map[string]interface{}{
+		"sessionId":   sessionID,
+		"status":      "stopped",
+		"duration":    time.Since(statusSession.CreatedAt).String(),
+		"dataPoints":  len(statusSession.DataHistory),
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("状态监控已停止", map[string]interface{}{
+		"session_id":  sessionID,
+		"client_id":   session.ClientID,
+		"data_points": len(statusSession.DataHistory),
+	})
+}
+
+// handleGetStatus 处理获取状态
+func (h *RunningStatusHandler) handleGetStatus(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		// 如果没有指定会话ID，返回当前状态
+		response := h.collectStatusData(nil)
+		h.sendStatusResponse(conn, requestID, response)
+		return
+	}
+
+	h.mutex.RLock()
+	statusSession, exists := h.sessions[sessionID]
+	h.mutex.RUnlock()
+
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "监控会话不存在", ""))
+		return
+	}
+
+	// 收集最新数据
+	response := h.collectStatusData(statusSession)
+	h.sendStatusResponse(conn, requestID, response)
+}
+
+// handleGetHistory 处理获取历史数据
+func (h *RunningStatusHandler) handleGetHistory(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少会话ID", ""))
+		return
+	}
+
+	limit, _ := request.Params["limit"].(float64)
+	if limit <= 0 {
+		limit = 100
+	}
+
+	h.mutex.RLock()
+	statusSession, exists := h.sessions[sessionID]
+	if !exists {
+		h.mutex.RUnlock()
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "监控会话不存在", ""))
+		return
+	}
+
+	// 获取历史数据
+	history := statusSession.DataHistory
+	if int(limit) < len(history) {
+		history = history[len(history)-int(limit):]
+	}
+	h.mutex.RUnlock()
+
+	response := CreateWSResponse(requestID, MessageTypeRunningStatus, true, map[string]interface{}{
+		"sessionId":  sessionID,
+		"history":    history,
+		"total":      len(statusSession.DataHistory),
+		"limit":      int(limit),
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// startDataCollection 启动数据收集
+func (h *RunningStatusHandler) startDataCollection(session *StatusSession) {
+	interval := time.Duration(session.Request.Interval) * time.Second
+	if interval <= 0 {
+		interval = h.config.DefaultInterval
+	}
+
+	ticker := time.NewTicker(interval)
+	h.tickers[session.SessionID] = ticker
+
+	defer func() {
+		ticker.Stop()
+		h.mutex.Lock()
+		delete(h.tickers, session.SessionID)
+		h.mutex.Unlock()
+	}()
+
+	for {
+		select {
+		case <-ticker.C:
+			if !session.SubscriptionActive {
+				return
+			}
+
+			// 收集数据
+			response := h.collectStatusData(session)
+			if response != nil {
+				// 更新历史记录
+				h.mutex.Lock()
+				session.DataHistory = append(session.DataHistory, *response)
+				session.LastUpdate = time.Now()
+
+				// 限制历史记录数量
+				if len(session.DataHistory) > h.config.MaxHistoryRecords {
+					session.DataHistory = session.DataHistory[1:]
+				}
+				h.mutex.Unlock()
+
+				// 这里应该通过WebSocket发送给客户端
+				// 暂时通过日志记录
+				h.logger.Debug("状态数据已收集", map[string]interface{}{
+					"session_id": session.SessionID,
+					"timestamp":   response.Timestamp,
+					"device_count": len(response.Devices),
+				})
+			}
+		}
+	}
+}
+
+// collectStatusData 收集状态数据
+func (h *RunningStatusHandler) collectStatusData(session *StatusSession) *RunningStatusResponse {
+	response := &RunningStatusResponse{
+		Timestamp: time.Now(),
+		Devices:   make([]DeviceStatusInfo, 0),
+		Performance: make(map[string]interface{}),
+		Alerts:    make([]StatusAlert, 0),
+	}
+
+	// 收集系统状态
+	if h.systemSvc != nil {
+		if systemStatus, err := h.systemSvc.GetSystemStatus(); err == nil {
+			response.SystemStatus = *systemStatus
+		}
+
+		if metrics, err := h.systemSvc.GetPerformanceMetrics(); err == nil {
+			response.Performance = metrics
+		}
+
+		if alerts, err := h.systemSvc.GetActiveAlerts(); err == nil {
+			response.Alerts = alerts
+		}
+	} else {
+		// 模拟数据
+		response.SystemStatus = SystemStatusInfo{
+			Status:       "overall",
+			LoadAverage:  0.5,
+			CPUUsage:     45.2,
+			MemoryUsage:  67.8,
+			DiskUsage:    32.1,
+			NetworkStatus: "healthy",
+			ActiveTasks:  3,
+			LastUpdate:   time.Now(),
+		}
+
+		response.Performance = map[string]interface{}{
+			"throughput": 1250.5,
+			"latency":    12.3,
+			"error_rate": 0.02,
+		}
+	}
+
+	// 收集设备状态
+	if h.deviceSvc != nil {
+		var deviceIDs []string
+		if session != nil && len(session.Request.DeviceIDs) > 0 {
+			deviceIDs = session.Request.DeviceIDs
+		}
+
+		if len(deviceIDs) > 0 {
+			// 获取指定设备状态
+			for _, deviceID := range deviceIDs {
+				if deviceStatus, err := h.deviceSvc.GetDeviceStatus(deviceID); err == nil {
+					response.Devices = append(response.Devices, *deviceStatus)
+				}
+			}
+		} else {
+			// 获取所有设备状态
+			if allDevices, err := h.deviceSvc.GetAllDevicesStatus(); err == nil {
+				response.Devices = allDevices
+			}
+		}
+	} else {
+		// 模拟设备数据
+		response.Devices = []DeviceStatusInfo{
+			{
+				DeviceID:      "device_001",
+				Name:          "堆垛机A",
+				Type:          "stacker",
+				Status:        "online",
+				IsRunning:     true,
+				CurrentTask:   "move_to_location",
+				Progress:      75.0,
+				Temperature:   35.2,
+				Power:         120.5,
+				OperatingTime: 86400,
+				ErrorCount:    0,
+				LastSeen:      time.Now(),
+			},
+			{
+				DeviceID:      "device_002",
+				Name:          "输送带B",
+				Type:          "conveyor",
+				Status:        "online",
+				IsRunning:     true,
+				CurrentTask:   "transporting",
+				Progress:      100.0,
+				Temperature:   28.7,
+				Power:         85.3,
+				OperatingTime: 43200,
+				ErrorCount:    1,
+				LastSeen:      time.Now(),
+			},
+		}
+	}
+
+	// 检查阈值并生成告警
+	if session != nil && len(session.Request.Thresholds) > 0 {
+		response.Alerts = h.checkThresholds(response, session.Request.Thresholds)
+	}
+
+	return response
+}
+
+// checkThresholds 检查阈值
+func (h *RunningStatusHandler) checkThresholds(response *RunningStatusResponse, thresholds map[string]float64) []StatusAlert {
+	alerts := make([]StatusAlert, 0)
+
+	// 检查系统指标阈值
+	if threshold, exists := thresholds["cpu_usage"]; exists && response.SystemStatus.CPUUsage > threshold {
+		alerts = append(alerts, StatusAlert{
+			ID:        GenerateRequestID(),
+			Level:     "warning",
+			Type:      "cpu_usage",
+			Message:   fmt.Sprintf("CPU使用率过高: %.1f%%", response.SystemStatus.CPUUsage),
+			Value:     response.SystemStatus.CPUUsage,
+			Threshold: threshold,
+			Timestamp: time.Now(),
+		})
+	}
+
+	if threshold, exists := thresholds["memory_usage"]; exists && response.SystemStatus.MemoryUsage > threshold {
+		alerts = append(alerts, StatusAlert{
+			ID:        GenerateRequestID(),
+			Level:     "warning",
+			Type:      "memory_usage",
+			Message:   fmt.Sprintf("内存使用率过高: %.1f%%", response.SystemStatus.MemoryUsage),
+			Value:     response.SystemStatus.MemoryUsage,
+			Threshold: threshold,
+			Timestamp: time.Now(),
+		})
+	}
+
+	// 检查设备温度阈值
+	if threshold, exists := thresholds["temperature"]; exists {
+		for _, device := range response.Devices {
+			if device.Temperature > threshold {
+				alerts = append(alerts, StatusAlert{
+					ID:        GenerateRequestID(),
+					Level:     "warning",
+					Type:      "temperature",
+					DeviceID:  device.DeviceID,
+					Message:   fmt.Sprintf("设备 %s 温度过高: %.1f°C", device.Name, device.Temperature),
+					Value:     device.Temperature,
+					Threshold: threshold,
+					Timestamp: time.Now(),
+				})
+			}
+		}
+	}
+
+	return alerts
+}
+
+// validateStatusRequest 验证状态请求
+func (h *RunningStatusHandler) validateStatusRequest(request *RunningStatusRequest) error {
+	if request.Interval <= 0 {
+		request.Interval = int(h.config.DefaultInterval.Seconds())
+	}
+
+	if request.Duration < 0 {
+		request.Duration = 0 // 0表示持续监控
+	}
+
+	return nil
+}
+
+// sessionCleaner 会话清理器
+func (h *RunningStatusHandler) sessionCleaner() {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.cleanExpiredSessions()
+	}
+}
+
+// cleanExpiredSessions 清理过期会话
+func (h *RunningStatusHandler) cleanExpiredSessions() {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	now := time.Now()
+	var expiredSessions []string
+
+	for sessionID, session := range h.sessions {
+		// 检查会话是否过期（基于最后活动时间）
+		if now.Sub(session.LastUpdate) > h.config.DataRetention {
+			expiredSessions = append(expiredSessions, sessionID)
+		}
+
+		// 检查持续时间限制
+		if session.Request.Duration > 0 && now.Sub(session.CreatedAt) > time.Duration(session.Request.Duration)*time.Second {
+			session.SubscriptionActive = false
+			if ticker, exists := h.tickers[sessionID]; exists {
+				ticker.Stop()
+				delete(h.tickers, sessionID)
+			}
+		}
+	}
+
+	// 删除过期会话
+	for _, sessionID := range expiredSessions {
+		delete(h.sessions, sessionID)
+		if ticker, exists := h.tickers[sessionID]; exists {
+			ticker.Stop()
+			delete(h.tickers, sessionID)
+		}
+	}
+
+	if len(expiredSessions) > 0 {
+		h.logger.Info(fmt.Sprintf("清理了 %d 个过期的状态监控会话", len(expiredSessions)))
+	}
+}
+
+// 辅助方法
+func (h *RunningStatusHandler) sendResponse(conn *websocket.Conn, response *WSResponse) {
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(response); err != nil {
+		h.logger.Error("发送响应失败", map[string]interface{}{
+			"error":      err.Error(),
+			"request_id": response.RequestID,
+		})
+	}
+}
+
+func (h *RunningStatusHandler) sendStatusResponse(conn *websocket.Conn, requestID string, response *RunningStatusResponse) {
+	wsResponse := CreateWSResponse(requestID, MessageTypeRunningStatus, true, response)
+	h.sendResponse(conn, wsResponse)
+}
+
+func (h *RunningStatusHandler) sendError(conn *websocket.Conn, requestID string, wsError *WSError) {
+	response := CreateWSResponse(requestID, MessageTypeError, false, wsError)
+	h.sendResponse(conn, response)
+}
+
+// 占位方法，稍后实现
+func (h *RunningStatusHandler) handleConfigureMonitoring(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}

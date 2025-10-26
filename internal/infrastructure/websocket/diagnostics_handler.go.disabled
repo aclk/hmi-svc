@@ -1,0 +1,1073 @@
+package websocket
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"go-backend/internal/shared/types"
+	"github.com/gorilla/websocket"
+)
+
+// DiagnosticsHandler 设备诊断处理器
+type DiagnosticsHandler struct {
+	logger       types.Logger
+	sessions     map[string]*DiagnosticsSession
+	mutex        sync.RWMutex
+	config       *DiagnosticsConfig
+	deviceSvc    DeviceService
+	testSuites   map[string]*TestSuite
+	runningTests map[string]*RunningTest
+}
+
+// DiagnosticsConfig 诊断配置
+type DiagnosticsConfig struct {
+	MaxConcurrentTests int           `json:"maxConcurrentTests"` // 最大并发测试数
+	DefaultTimeout     time.Duration `json:"defaultTimeout"`     // 默认超时时间
+	TestTimeout        time.Duration `json:"testTimeout"`        // 单个测试超时时间
+	MaxHistoryRecords  int           `json:"maxHistoryRecords"`  // 最大历史记录数
+	EnableAutoRepair   bool          `json:"enableAutoRepair"`   // 是否启用自动修复
+	EnableDeepScan     bool          `json:"enableDeepScan"`     // 是否启用深度扫描
+}
+
+// DiagnosticsSession 诊断会话
+type DiagnosticsSession struct {
+	SessionID     string                 `json:"sessionId"`     // 会话ID
+	ClientID      string                 `json:"clientId"`      // 客户端ID
+	DeviceID      string                 `json:"deviceId"`      // 设备ID
+	TestType      string                 `json:"testType"`      // 测试类型
+	Status        string                 `json:"status"`        // 会话状态
+	Progress      float64                `json:"progress"`      // 进度
+	StartTime     time.Time              `json:"startTime"`     // 开始时间
+	EndTime       *time.Time             `json:"endTime"`       // 结束时间
+	CurrentTest   string                 `json:"currentTest"`   // 当前测试
+	Results       []DiagnosticResult     `json:"results"`       // 测试结果
+	Metadata      map[string]interface{} `json:"metadata"`      // 元数据
+}
+
+// TestSuite 测试套件
+type TestSuite struct {
+	Name        string                    `json:"name"`        // 测试套件名称
+	Description string                    `json:"description"` // 描述
+	Tests       []DiagnosticTest         `json:"tests"`       // 测试列表
+	Category    string                    `json:"category"`    // 分类
+	EstimatedTime time.Duration           `json:"estimatedTime"` // 预计时间
+}
+
+// DiagnosticTest 诊断测试
+type DiagnosticTest struct {
+	Name         string                 `json:"name"`         // 测试名称
+	Description  string                 `json:"description"`  // 描述
+	Category     string                 `json:"category"`     // 分类
+	TestFunc     DiagnosticTestFunc     `json:"-"`           // 测试函数
+	Timeout      time.Duration          `json:"timeout"`      // 超时时间
+	Dependencies []string               `json:"dependencies"` // 依赖项
+	Critical     bool                   `json:"critical"`     // 是否关键测试
+}
+
+// DiagnosticTestFunc 诊断测试函数类型
+type DiagnosticTestFunc func(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult
+
+// RunningTest 运行中的测试
+type RunningTest struct {
+	TestID      string                 `json:"testId"`      // 测试ID
+	SessionID   string                 `json:"sessionId"`   // 会话ID
+	DeviceID    string                 `json:"deviceId"`    // 设备ID
+	Test        DiagnosticTest         `json:"test"`        // 测试信息
+	Status      string                 `json:"status"`      // 状态
+	StartTime   time.Time              `json:"startTime"`   // 开始时间
+	EndTime     *time.Time             `json:"endTime"`     // 结束时间
+	Result      *DiagnosticResult     `json:"result"`      // 测试结果
+	Error       error                  `json:"error"`       // 错误信息
+	Metadata    map[string]interface{} `json:"metadata"`    // 元数据
+}
+
+// NewDiagnosticsHandler 创建诊断处理器
+func NewDiagnosticsHandler(logger types.Logger) *DiagnosticsHandler {
+	config := &DiagnosticsConfig{
+		MaxConcurrentTests: 5,
+		DefaultTimeout:     300 * time.Second,
+		TestTimeout:        60 * time.Second,
+		MaxHistoryRecords:  500,
+		EnableAutoRepair:   true,
+		EnableDeepScan:     true,
+	}
+
+	handler := &DiagnosticsHandler{
+		logger:       logger,
+		sessions:     make(map[string]*DiagnosticsSession),
+		config:       config,
+		testSuites:   make(map[string]*TestSuite),
+		runningTests: make(map[string]*RunningTest),
+	}
+
+	// 注册内置测试套件
+	handler.registerBuiltInTestSuites()
+
+	// 启动清理器
+	go handler.sessionCleaner()
+
+	return handler
+}
+
+// SetDeviceService 设置设备服务
+func (h *DiagnosticsHandler) SetDeviceService(deviceSvc DeviceService) {
+	h.deviceSvc = deviceSvc
+}
+
+// RegisterTestSuite 注册测试套件
+func (h *DiagnosticsHandler) RegisterTestSuite(suite *TestSuite) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+	h.testSuites[suite.Name] = suite
+
+	h.logger.Info("测试套件已注册", map[string]interface{}{
+		"suite_name": suite.Name,
+		"test_count": len(suite.Tests),
+	})
+}
+
+// HandleMessage 处理诊断消息
+func (h *DiagnosticsHandler) HandleMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	// 解析请求
+	var request WSRequest
+	if err := json.Unmarshal(msg.Data.([]byte), &request); err != nil {
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "请求格式错误", err.Error()))
+		return
+	}
+
+	switch request.Action {
+	case "start":
+		h.handleStartDiagnostics(conn, session, &request, msg.RequestID)
+	case "stop":
+		h.handleStopDiagnostics(conn, session, &request, msg.RequestID)
+	case "status":
+		h.handleGetDiagnosticsStatus(conn, session, &request, msg.RequestID)
+	case "list_suites":
+		h.handleListTestSuites(conn, session, &request, msg.RequestID)
+	case "get_report":
+		h.handleGetDiagnosticReport(conn, session, &request, msg.RequestID)
+	case "repair":
+		h.handleRepairDevice(conn, session, &request, msg.RequestID)
+	default:
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "未知操作", ""))
+	}
+}
+
+// handleStartDiagnostics 处理开始诊断
+func (h *DiagnosticsHandler) handleStartDiagnostics(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	// 解析诊断请求
+	var diagnosticsRequest DiagnosticsRequest
+	requestData, _ := json.Marshal(request.Params)
+	if err := json.Unmarshal(requestData, &diagnosticsRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "诊断请求格式错误", err.Error()))
+		return
+	}
+
+	// 验证请求
+	if err := h.validateDiagnosticsRequest(&diagnosticsRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "请求验证失败", err.Error()))
+		return
+	}
+
+	// 检查设备可用性
+	if h.deviceSvc != nil {
+		available, err := h.deviceSvc.IsDeviceAvailable(diagnosticsRequest.DeviceID)
+		if err != nil {
+			h.sendError(conn, requestID, CreateWSError(ErrorCodeDeviceOffline, "设备检查失败", err.Error()))
+			return
+		}
+		if !available {
+			h.sendError(conn, requestID, CreateWSError(ErrorCodeDeviceOffline, "设备离线", "设备当前不可用"))
+			return
+		}
+	}
+
+	// 检查并发测试限制
+	h.mutex.RLock()
+	if len(h.runningTests) >= h.config.MaxConcurrentTests {
+		h.mutex.RUnlock()
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeTimeout, "系统繁忙", "诊断任务数已达上限"))
+		return
+	}
+	h.mutex.RUnlock()
+
+	// 创建诊断会话
+	diagnosticsSession := &DiagnosticsSession{
+		SessionID: GenerateRequestID(),
+		ClientID:  session.ClientID,
+		DeviceID:  diagnosticsRequest.DeviceID,
+		TestType:  diagnosticsRequest.TestType,
+		Status:    "pending",
+		Progress:  0.0,
+		StartTime: time.Now(),
+		Results:   make([]DiagnosticResult, 0),
+		Metadata:  make(map[string]interface{}),
+	}
+
+	// 保存会话
+	h.mutex.Lock()
+	h.sessions[diagnosticsSession.SessionID] = diagnosticsSession
+	h.mutex.Unlock()
+
+	// 启动诊断任务
+	go h.executeDiagnostics(diagnosticsSession, &diagnosticsRequest)
+
+	// 返回会话信息
+	response := CreateWSResponse(requestID, MessageTypeDiagnostics, true, map[string]interface{}{
+		"sessionId": diagnosticsSession.SessionID,
+		"deviceId":  diagnosticsRequest.DeviceID,
+		"testType":  diagnosticsRequest.TestType,
+		"status":    diagnosticsSession.Status,
+		"startTime": diagnosticsSession.StartTime,
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("设备诊断已启动", map[string]interface{}{
+		"session_id": diagnosticsSession.SessionID,
+		"device_id":  diagnosticsRequest.DeviceID,
+		"test_type":  diagnosticsRequest.TestType,
+		"client_id":  session.ClientID,
+	})
+}
+
+// handleStopDiagnostics 处理停止诊断
+func (h *DiagnosticsHandler) handleStopDiagnostics(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少会话ID", ""))
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	diagnosticsSession, exists := h.sessions[sessionID]
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "诊断会话不存在", ""))
+		return
+	}
+
+	// 停止诊断
+	diagnosticsSession.Status = "stopped"
+	now := time.Now()
+	diagnosticsSession.EndTime = &now
+
+	// 停止运行中的测试
+	for testID, runningTest := range h.runningTests {
+		if runningTest.SessionID == sessionID {
+			runningTest.Status = "stopped"
+			runningTest.EndTime = &now
+			delete(h.runningTests, testID)
+		}
+	}
+
+	response := CreateWSResponse(requestID, MessageTypeDiagnostics, true, map[string]interface{}{
+		"sessionId": sessionID,
+		"status":    "stopped",
+		"endTime":   diagnosticsSession.EndTime,
+		"progress":  diagnosticsSession.Progress,
+		"testCount": len(diagnosticsSession.Results),
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("设备诊断已停止", map[string]interface{}{
+		"session_id": sessionID,
+		"device_id":  diagnosticsSession.DeviceID,
+		"test_count": len(diagnosticsSession.Results),
+	})
+}
+
+// handleGetDiagnosticsStatus 处理获取诊断状态
+func (h *DiagnosticsHandler) handleGetDiagnosticsStatus(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少会话ID", ""))
+		return
+	}
+
+	h.mutex.RLock()
+	diagnosticsSession, exists := h.sessions[sessionID]
+	h.mutex.RUnlock()
+
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "诊断会话不存在", ""))
+		return
+	}
+
+	// 构建响应
+	responseData := DiagnosticsResponse{
+		SessionID:   diagnosticsSession.SessionID,
+		DeviceID:    diagnosticsSession.DeviceID,
+		Status:      diagnosticsSession.Status,
+		Progress:    diagnosticsSession.Progress,
+		StartTime:   diagnosticsSession.StartTime,
+		Results:     diagnosticsSession.Results,
+		Summary:     h.calculateSummary(diagnosticsSession.Results),
+		Recommendations: h.generateRecommendations(diagnosticsSession.Results),
+	}
+
+	if diagnosticsSession.EndTime != nil {
+		responseData.EndTime = diagnosticsSession.EndTime
+	}
+
+	response := CreateWSResponse(requestID, MessageTypeDiagnosticsResult, true, responseData)
+	h.sendResponse(conn, response)
+}
+
+// handleListTestSuites 处理列出测试套件
+func (h *DiagnosticsHandler) handleListTestSuites(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.mutex.RLock()
+	suites := make(map[string]interface{})
+	for name, suite := range h.testSuites {
+		suites[name] = map[string]interface{}{
+			"name":           suite.Name,
+			"description":    suite.Description,
+			"category":       suite.Category,
+			"test_count":     len(suite.Tests),
+			"estimated_time": suite.EstimatedTime.String(),
+		}
+	}
+	h.mutex.RUnlock()
+
+	response := CreateWSResponse(requestID, MessageTypeDiagnostics, true, map[string]interface{}{
+		"suites": suites,
+		"total":  len(suites),
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// executeDiagnostics 执行诊断
+func (h *DiagnosticsHandler) executeDiagnostics(session *DiagnosticsSession, request *DiagnosticsRequest) {
+	defer func() {
+		h.mutex.Lock()
+		if session.Status == "running" {
+			session.Status = "completed"
+			now := time.Now()
+			session.EndTime = &now
+		}
+		h.mutex.Unlock()
+	}()
+
+	// 更新状态为运行中
+	h.mutex.Lock()
+	session.Status = "running"
+	h.mutex.Unlock()
+
+	// 获取测试套件
+	suite, exists := h.testSuites[request.TestType]
+	if !exists {
+		h.mutex.Lock()
+		session.Status = "failed"
+		session.Results = append(session.Results, DiagnosticResult{
+			TestName: "suite_selection",
+			Status:   "fail",
+			Score:    0.0,
+			Message:  fmt.Sprintf("测试套件不存在: %s", request.TestType),
+			Duration: 0,
+			Timestamp: time.Now(),
+		})
+		h.mutex.Unlock()
+		return
+	}
+
+	// 执行测试套件
+	totalTests := len(suite.Tests)
+	for i, test := range suite.Tests {
+		// 检查会话是否被停止
+		h.mutex.RLock()
+		if session.Status != "running" {
+			h.mutex.RUnlock()
+			break
+		}
+		h.mutex.RUnlock()
+
+		// 更新当前测试
+		h.mutex.Lock()
+		session.CurrentTest = test.Name
+		session.Progress = float64(i) / float64(totalTests) * 100
+		h.mutex.Unlock()
+
+		// 执行单个测试
+		result := h.executeTest(session, test, request.Parameters)
+
+		// 保存结果
+		h.mutex.Lock()
+		session.Results = append(session.Results, result)
+		h.mutex.Unlock()
+
+		// 如果是关键测试失败，可以选择停止后续测试
+		if test.Critical && result.Status == "fail" {
+			h.logger.Warn("关键测试失败，停止后续测试", map[string]interface{}{
+				"session_id": session.SessionID,
+				"test_name":  test.Name,
+			})
+			break
+		}
+	}
+
+	// 更新最终状态
+	h.mutex.Lock()
+	session.Progress = 100.0
+	session.CurrentTest = ""
+
+	// 生成诊断报告
+	if request.ExportReport {
+		report := h.generateDiagnosticReport(session, request)
+		session.Metadata["report"] = report
+	}
+	h.mutex.Unlock()
+
+	h.logger.Info("设备诊断完成", map[string]interface{}{
+		"session_id": session.SessionID,
+		"device_id":  session.DeviceID,
+		"test_count": len(session.Results),
+		"status":     session.Status,
+	})
+}
+
+// executeTest 执行单个测试
+func (h *DiagnosticsHandler) executeTest(session *DiagnosticsSession, test DiagnosticTest, params map[string]interface{}) DiagnosticResult {
+	startTime := time.Now()
+
+	// 创建运行中的测试
+	runningTest := &RunningTest{
+		TestID:    GenerateRequestID(),
+		SessionID: session.SessionID,
+		DeviceID:  session.DeviceID,
+		Test:      test,
+		Status:    "running",
+		StartTime: startTime,
+		Metadata:  make(map[string]interface{}),
+	}
+
+	h.mutex.Lock()
+	h.runningTests[runningTest.TestID] = runningTest
+	h.mutex.Unlock()
+
+	defer func() {
+		h.mutex.Lock()
+		delete(h.runningTests, runningTest.TestID)
+		h.mutex.Unlock()
+	}()
+
+	// 执行测试
+	ctx, cancel := context.WithTimeout(context.Background(), test.Timeout)
+	defer cancel()
+
+	result := test.TestFunc(ctx, session.DeviceID, params)
+	result.Duration = int64(time.Since(startTime).Milliseconds())
+	result.Timestamp = startTime
+
+	// 更新运行测试状态
+	h.mutex.Lock()
+	runningTest.Status = "completed"
+	runningTest.Result = &result
+	now := time.Now()
+	runningTest.EndTime = &now
+	h.mutex.Unlock()
+
+	return result
+}
+
+// generateDiagnosticReport 生成诊断报告
+func (h *DiagnosticsHandler) generateDiagnosticReport(session *DiagnosticsSession, request *DiagnosticsRequest) DiagnosticReport {
+	// 获取设备信息
+	deviceInfo := DeviceInfo{
+		ID:   session.DeviceID,
+		Name: fmt.Sprintf("设备_%s", session.DeviceID),
+		Type: "unknown",
+	}
+
+	if h.deviceSvc != nil {
+		if info, err := h.deviceSvc.GetDeviceInfo(session.DeviceID); err == nil {
+			deviceInfo = DeviceInfo{
+				ID:           session.DeviceID,
+				Name:         info["name"].(string),
+				Type:         info["type"].(string),
+				Model:        info["model"].(string),
+				Version:      info["version"].(string),
+				SerialNumber: info["serialNumber"].(string),
+				Specifications: info,
+			}
+		}
+	}
+
+	// 分析结果
+	analysis := h.analyzeTestResults(session.Results)
+
+	// 生成建议操作
+	actions := h.generateRecommendedActions(session.Results)
+
+	return DiagnosticReport{
+		ID:          GenerateRequestID(),
+		GeneratedAt: time.Now(),
+		Device:      deviceInfo,
+		TestResults: session.Results,
+		Analysis:    analysis,
+		Actions:     actions,
+	}
+}
+
+// analyzeTestResults 分析测试结果
+func (h *DiagnosticsHandler) analyzeTestResults(results []DiagnosticResult) map[string]interface{} {
+	analysis := make(map[string]interface{})
+
+	// 统计各类测试结果
+	categories := make(map[string]map[string]int)
+	for _, result := range results {
+		if _, exists := categories[result.TestName]; !exists {
+			categories[result.TestName] = map[string]int{
+				"pass":  0,
+				"fail":  0,
+				"warn":  0,
+				"total": 0,
+			}
+		}
+		categories[result.TestName][result.Status]++
+		categories[result.TestName]["total"]++
+	}
+
+	// 计算总体健康度
+	totalTests := len(results)
+	passedTests := 0
+	failedTests := 0
+	warningTests := 0
+
+	for _, result := range results {
+		switch result.Status {
+		case "pass":
+			passedTests++
+		case "fail":
+			failedTests++
+		case "warn":
+			warningTests++
+		}
+	}
+
+	healthScore := 0.0
+	if totalTests > 0 {
+		healthScore = (float64(passedTests) + float64(warningTests)*0.5) / float64(totalTests) * 100
+	}
+
+	analysis["categories"] = categories
+	analysis["health_score"] = healthScore
+	analysis["total_tests"] = totalTests
+	analysis["passed_tests"] = passedTests
+	analysis["failed_tests"] = failedTests
+	analysis["warning_tests"] = warningTests
+
+	return analysis
+}
+
+// generateRecommendedActions 生成建议操作
+func (h *DiagnosticsHandler) generateRecommendedActions(results []DiagnosticResult) []RecommendedAction {
+	actions := []RecommendedAction{}
+
+	for _, result := range results {
+		if result.Status == "fail" || result.Status == "warn" {
+			action := RecommendedAction{
+				Priority: "medium",
+				Action:   fmt.Sprintf("检查并修复 %s", result.TestName),
+				Description: result.Message,
+				EstimatedTime: 30,
+				Cost: "low",
+			}
+
+			if result.Status == "fail" {
+				action.Priority = "high"
+				action.EstimatedTime = 60
+				action.Cost = "medium"
+			}
+
+			actions = append(actions, action)
+		}
+	}
+
+	// 如果没有问题，添加预防性建议
+	if len(actions) == 0 {
+		actions = append(actions, RecommendedAction{
+			Priority: "low",
+			Action:   "定期维护检查",
+			Description: "设备运行正常，建议定期进行预防性维护",
+			EstimatedTime: 15,
+			Cost: "low",
+		})
+	}
+
+	return actions
+}
+
+// calculateSummary 计算摘要
+func (h *DiagnosticsHandler) calculateSummary(results []DiagnosticResult) DiagnosticSummary {
+	summary := DiagnosticSummary{
+		TotalTests: len(results),
+	}
+
+	for _, result := range results {
+		switch result.Status {
+		case "pass":
+			summary.PassedTests++
+		case "fail":
+			summary.FailedTests++
+		case "warn":
+			summary.WarningTests++
+		}
+	}
+
+	// 计算总体评分
+	if summary.TotalTests > 0 {
+		summary.OverallScore = (float64(summary.PassedTests) + float64(summary.WarningTests)*0.5) / float64(summary.TotalTests) * 100
+	}
+
+	// 确定健康状态
+	if summary.FailedTests > 0 {
+		summary.HealthStatus = "unhealthy"
+	} else if summary.WarningTests > 0 {
+		summary.HealthStatus = "warning"
+	} else {
+		summary.HealthStatus = "healthy"
+	}
+
+	return summary
+}
+
+// registerBuiltInTestSuites 注册内置测试套件
+func (h *DiagnosticsHandler) registerBuiltInTestSuites() {
+	// 基础连接测试套件
+	basicSuite := &TestSuite{
+		Name:        "basic",
+		Description: "基础连接和状态检查",
+		Category:    "connectivity",
+		EstimatedTime: 30 * time.Second,
+		Tests: []DiagnosticTest{
+			{
+				Name:        "device_connectivity",
+				Description: "设备连接测试",
+				Category:    "connectivity",
+				TestFunc:    h.testDeviceConnectivity,
+				Timeout:     10 * time.Second,
+				Critical:    true,
+			},
+			{
+				Name:        "device_status",
+				Description: "设备状态检查",
+				Category:    "status",
+				TestFunc:    h.testDeviceStatus,
+				Timeout:     5 * time.Second,
+				Critical:    true,
+			},
+			{
+				Name:        "response_time",
+				Description: "响应时间测试",
+				Category:    "performance",
+				TestFunc:    h.testResponseTime,
+				Timeout:     15 * time.Second,
+				Critical:    false,
+			},
+		},
+	}
+
+	// 性能测试套件
+	performanceSuite := &TestSuite{
+		Name:        "performance",
+		Description: "设备性能测试",
+		Category:    "performance",
+		EstimatedTime: 60 * time.Second,
+		Tests: []DiagnosticTest{
+			{
+				Name:        "cpu_usage",
+				Description: "CPU使用率测试",
+				Category:    "performance",
+				TestFunc:    h.testCpuUsage,
+				Timeout:     20 * time.Second,
+				Critical:    false,
+			},
+			{
+				Name:        "memory_usage",
+				Description: "内存使用率测试",
+				Category:    "performance",
+				TestFunc:    h.testMemoryUsage,
+				Timeout:     20 * time.Second,
+				Critical:    false,
+			},
+			{
+				Name:        "temperature",
+				Description: "温度检查",
+				Category:    "hardware",
+				TestFunc:    h.testTemperature,
+				Timeout:     10 * time.Second,
+				Critical:    true,
+			},
+		},
+	}
+
+	h.RegisterTestSuite(basicSuite)
+	h.RegisterTestSuite(performanceSuite)
+}
+
+// 内置测试函数
+func (h *DiagnosticsHandler) testDeviceConnectivity(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟设备连接测试
+	if h.deviceSvc != nil {
+		available, err := h.deviceSvc.IsDeviceAvailable(deviceID)
+		if err != nil {
+			return DiagnosticResult{
+				TestName: "device_connectivity",
+				Status:   "fail",
+				Score:    0.0,
+				Message:  fmt.Sprintf("设备连接失败: %v", err),
+				Details: map[string]interface{}{
+					"error": err.Error(),
+					"device_id": deviceID,
+				},
+			}
+		}
+		if !available {
+			return DiagnosticResult{
+				TestName: "device_connectivity",
+				Status:   "fail",
+				Score:    0.0,
+				Message:  "设备离线或不可用",
+				Details: map[string]interface{}{
+					"device_id": deviceID,
+					"available": false,
+				},
+			}
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "device_connectivity",
+		Status:   "pass",
+		Score:    100.0,
+		Message:  "设备连接正常",
+		Details: map[string]interface{}{
+			"device_id": deviceID,
+			"response_time": "25ms",
+		},
+	}
+}
+
+func (h *DiagnosticsHandler) testDeviceStatus(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟设备状态测试
+	if h.deviceSvc != nil {
+		status, err := h.deviceSvc.GetDeviceStatus(deviceID)
+		if err != nil {
+			return DiagnosticResult{
+				TestName: "device_status",
+				Status:   "fail",
+				Score:    0.0,
+				Message:  fmt.Sprintf("获取设备状态失败: %v", err),
+			}
+		}
+
+		if status.Status != "online" {
+			return DiagnosticResult{
+				TestName: "device_status",
+				Status:   "warn",
+				Score:    50.0,
+				Message:  fmt.Sprintf("设备状态异常: %s", status.Status),
+				Details: map[string]interface{}{
+					"status": status.Status,
+					"error_count": status.ErrorCount,
+				},
+			}
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "device_status",
+		Status:   "pass",
+		Score:    100.0,
+		Message:  "设备状态正常",
+		Details: map[string]interface{}{
+			"status": "online",
+			"operating_time": "24h",
+		},
+	}
+}
+
+func (h *DiagnosticsHandler) testResponseTime(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟响应时间测试
+	startTime := time.Now()
+
+	// 模拟设备操作
+	time.Sleep(50 * time.Millisecond)
+
+	responseTime := time.Since(startTime).Milliseconds()
+	score := 100.0
+
+	if responseTime > 1000 {
+		score = 0.0
+		return DiagnosticResult{
+			TestName: "response_time",
+			Status:   "fail",
+			Score:    score,
+			Message:  fmt.Sprintf("响应时间过长: %dms", responseTime),
+			Details: map[string]interface{}{
+				"response_time_ms": responseTime,
+				"threshold_ms": 1000,
+			},
+		}
+	} else if responseTime > 500 {
+		score = 60.0
+		return DiagnosticResult{
+			TestName: "response_time",
+			Status:   "warn",
+			Score:    score,
+			Message:  fmt.Sprintf("响应时间较慢: %dms", responseTime),
+			Details: map[string]interface{}{
+				"response_time_ms": responseTime,
+				"threshold_ms": 500,
+			},
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "response_time",
+		Status:   "pass",
+		Score:    score,
+		Message:  "响应时间正常",
+		Details: map[string]interface{}{
+			"response_time_ms": responseTime,
+		},
+	}
+}
+
+func (h *DiagnosticsHandler) testCpuUsage(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟CPU使用率测试
+	cpuUsage := 45.2 // 模拟值
+	score := 100.0
+
+	if cpuUsage > 90 {
+		score = 0.0
+		return DiagnosticResult{
+			TestName: "cpu_usage",
+			Status:   "fail",
+			Score:    score,
+			Message:  fmt.Sprintf("CPU使用率过高: %.1f%%", cpuUsage),
+			Details: map[string]interface{}{
+				"cpu_usage_percent": cpuUsage,
+				"threshold_percent": 90,
+			},
+		}
+	} else if cpuUsage > 70 {
+		score = 70.0
+		return DiagnosticResult{
+			TestName: "cpu_usage",
+			Status:   "warn",
+			Score:    score,
+			Message:  fmt.Sprintf("CPU使用率较高: %.1f%%", cpuUsage),
+			Details: map[string]interface{}{
+				"cpu_usage_percent": cpuUsage,
+				"threshold_percent": 70,
+			},
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "cpu_usage",
+		Status:   "pass",
+		Score:    score,
+		Message:  "CPU使用率正常",
+		Details: map[string]interface{}{
+			"cpu_usage_percent": cpuUsage,
+		},
+	}
+}
+
+func (h *DiagnosticsHandler) testMemoryUsage(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟内存使用率测试
+	memoryUsage := 67.8 // 模拟值
+	score := 100.0
+
+	if memoryUsage > 90 {
+		score = 0.0
+		return DiagnosticResult{
+			TestName: "memory_usage",
+			Status:   "fail",
+			Score:    score,
+			Message:  fmt.Sprintf("内存使用率过高: %.1f%%", memoryUsage),
+			Details: map[string]interface{}{
+				"memory_usage_percent": memoryUsage,
+				"threshold_percent": 90,
+			},
+		}
+	} else if memoryUsage > 80 {
+		score = 75.0
+		return DiagnosticResult{
+			TestName: "memory_usage",
+			Status:   "warn",
+			Score:    score,
+			Message:  fmt.Sprintf("内存使用率较高: %.1f%%", memoryUsage),
+			Details: map[string]interface{}{
+				"memory_usage_percent": memoryUsage,
+				"threshold_percent": 80,
+			},
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "memory_usage",
+		Status:   "pass",
+		Score:    score,
+		Message:  "内存使用率正常",
+		Details: map[string]interface{}{
+			"memory_usage_percent": memoryUsage,
+		},
+	}
+}
+
+func (h *DiagnosticsHandler) testTemperature(ctx context.Context, deviceID string, params map[string]interface{}) DiagnosticResult {
+	// 模拟温度测试
+	temperature := 35.2 // 模拟值
+	score := 100.0
+
+	if temperature > 80 {
+		score = 0.0
+		return DiagnosticResult{
+			TestName: "temperature",
+			Status:   "fail",
+			Score:    score,
+			Message:  fmt.Sprintf("设备温度过高: %.1f°C", temperature),
+			Details: map[string]interface{}{
+				"temperature_celsius": temperature,
+				"threshold_celsius": 80,
+			},
+		}
+	} else if temperature > 60 {
+		score = 70.0
+		return DiagnosticResult{
+			TestName: "temperature",
+			Status:   "warn",
+			Score:    score,
+			Message:  fmt.Sprintf("设备温度较高: %.1f°C", temperature),
+			Details: map[string]interface{}{
+				"temperature_celsius": temperature,
+				"threshold_celsius": 60,
+			},
+		}
+	}
+
+	return DiagnosticResult{
+		TestName: "temperature",
+		Status:   "pass",
+		Score:    score,
+		Message:  "设备温度正常",
+		Details: map[string]interface{}{
+			"temperature_celsius": temperature,
+		},
+	}
+}
+
+// validateDiagnosticsRequest 验证诊断请求
+func (h *DiagnosticsHandler) validateDiagnosticsRequest(request *DiagnosticsRequest) error {
+	if request.DeviceID == "" {
+		return fmt.Errorf("设备ID不能为空")
+	}
+
+	if request.TestType == "" {
+		request.TestType = "basic"
+	}
+
+	return nil
+}
+
+// sessionCleaner 会话清理器
+func (h *DiagnosticsHandler) sessionCleaner() {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.cleanExpiredSessions()
+	}
+}
+
+// cleanExpiredSessions 清理过期会话
+func (h *DiagnosticsHandler) cleanExpiredSessions() {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	now := time.Now()
+	var expiredSessions []string
+
+	for sessionID, session := range h.sessions {
+		// 清理超过24小时的已完成会话
+		if session.EndTime != nil && now.Sub(*session.EndTime) > 24*time.Hour {
+			expiredSessions = append(expiredSessions, sessionID)
+		}
+
+		// 清理超过2小时的运行中会话（可能是僵尸会话）
+		if session.Status == "running" && now.Sub(session.StartTime) > 2*time.Hour {
+			session.Status = "timeout"
+			now := time.Now()
+			session.EndTime = &now
+			expiredSessions = append(expiredSessions, sessionID)
+		}
+	}
+
+	// 删除过期会话
+	for _, sessionID := range expiredSessions {
+		delete(h.sessions, sessionID)
+	}
+
+	if len(expiredSessions) > 0 {
+		h.logger.Info(fmt.Sprintf("清理了 %d 个过期的诊断会话", len(expiredSessions)))
+	}
+}
+
+// generateRecommendations 生成建议
+func (h *DiagnosticsHandler) generateRecommendations(results []DiagnosticResult) []string {
+	recommendations := []string{}
+
+	failedCount := 0
+	warningCount := 0
+
+	for _, result := range results {
+		switch result.Status {
+		case "fail":
+			failedCount++
+			recommendations = append(recommendations, fmt.Sprintf("修复 %s: %s", result.TestName, result.Message))
+		case "warn":
+			warningCount++
+			recommendations = append(recommendations, fmt.Sprintf("关注 %s: %s", result.TestName, result.Message))
+		}
+	}
+
+	if failedCount == 0 && warningCount == 0 {
+		recommendations = append(recommendations, "设备运行正常，建议定期进行预防性维护")
+	}
+
+	return recommendations
+}
+
+// 辅助方法
+func (h *DiagnosticsHandler) sendResponse(conn *websocket.Conn, response *WSResponse) {
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(response); err != nil {
+		h.logger.Error("发送响应失败", map[string]interface{}{
+			"error":      err.Error(),
+			"request_id": response.RequestID,
+		})
+	}
+}
+
+func (h *DiagnosticsHandler) sendError(conn *websocket.Conn, requestID string, wsError *WSError) {
+	response := CreateWSResponse(requestID, MessageTypeError, false, wsError)
+	h.sendResponse(conn, response)
+}
+
+// 占位方法，稍后实现
+func (h *DiagnosticsHandler) handleGetDiagnosticReport(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}
+
+func (h *DiagnosticsHandler) handleRepairDevice(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}

@@ -34,63 +34,68 @@ A high-performance Go-based backend service that replicates the functionality of
 └── docs/                       # Documentation
 ```
 
-## Quick Start
+## 📚 完整文档 | Complete Documentation
 
-### Prerequisites
+**🎯 [查看完整文档系统](docs/README.md) | [View Complete Documentation](docs/README.md)**
 
-- Go 1.21 or higher
-- SQLite (embedded, no separate installation needed)
+本README提供快速概览。完整的文档系统包含:
 
-### Installation
+This README provides a quick overview. The complete documentation system includes:
 
-1. Clone the repository:
+- **[快速开始](docs/getting-started/quick-start.md)** - 5分钟快速部署指南
+- **[架构设计](docs/architecture/README.md)** - DDD架构和设计模式
+- **[开发指南](docs/development/secondary-development-guide.md)** - 二次开发完整指南
+- **[API参考](docs/api/rest-api.md)** - REST API完整文档
+- **[部署运维](docs/deployment/docker.md)** - Docker和K8s部署
+- **[监控告警](docs/operations/monitoring.md)** - Prometheus + Grafana
+
+---
+
+## Quick Start | 快速开始
+
+### Prerequisites | 前置要求
+
+- **Go 1.24+** (推荐使用最新版本)
+- **SQLite** (embedded, no separate installation needed | 内嵌,无需单独安装)
+- **Make** (optional, for便捷命令)
+
+### 30秒快速启动 | 30-Second Quick Start
+
 ```bash
-git clone <repository-url>
-cd go-backend
-```
-
-2. Install dependencies:
-```bash
-go mod tidy
-```
-
-3. Create configuration file:
-```bash
+# 1. 复制配置文件
 cp config.example.yaml config.yaml
+
+# 2. 生成JWT密钥 (必须!)
+export VLM_JWT_SECRET="$(openssl rand -base64 32)"
+export VLM_JWT_REFRESH_SECRET="$(openssl rand -base64 32)"
+
+# 3. 启动服务
+make dev
+
+# 服务将在 http://localhost:8080 启动
 ```
 
-4. Edit configuration as needed:
-```yaml
-server:
-  port: 8080
-  mode: release
-database:
-  url: "wms.db"
-jwt:
-  secret: "your-secret-key-here"
-  expiration: 1800
-plc:
-  ip: "192.168.1.100"
-  port: 502
-wms:
-  host: "192.168.118.16"
-  port: 8089
-```
-
-5. Run the application:
-```bash
-# Development mode
-go run cmd/main.go
-
-# Or build and run
-go build -o wms-operator ./cmd/main.go
-./wms-operator
-```
-
-### Default Credentials
+### Default Credentials | 默认账户
 
 - **Username**: admin
 - **Password**: admin123
+
+### 验证服务 | Verify Service
+
+```bash
+# 健康检查
+curl http://localhost:8080/health
+
+# API文档
+open http://localhost:8080/swagger/index.html
+
+# 测试登录
+curl -X POST http://localhost:8080/gw/screenDev/v1/sys/tologining \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}'
+```
+
+**详细安装步骤**: 请查看 [完整快速开始指南](docs/getting-started/quick-start.md)
 
 ## API Documentation
 
@@ -390,19 +395,97 @@ logging:
 
 [Add your license information here]
 
-## Support
+## 📖 Documentation Structure | 文档结构
 
-For support and questions:
-- Create an issue in the repository
-- Check the documentation in `/docs`
-- Review the migration guide for Java to Go transition
+```
+docs/
+├── README.md                           # 文档首页 | Documentation Home
+├── getting-started/                    # 快速开始
+│   ├── quick-start.md                 # 5分钟快速部署
+│   ├── installation.md                # 详细安装步骤
+│   ├── configuration.md               # 配置说明
+│   └── monitoring-quickstart.md       # 监控快速设置
+├── architecture/                       # 架构设计
+│   ├── README.md                      # 架构概览 (DDD设计)
+│   ├── directory-structure.md         # 目录结构说明
+│   └── dependency-injection.md        # 依赖注入 (Wire)
+├── development/                        # 开发指南
+│   ├── secondary-development-guide.md # ⭐ 二次开发完整指南
+│   ├── coding-standards.md            # Go编码规范
+│   ├── testing.md                     # 测试策略
+│   ├── extension-points.md            # 系统扩展点
+│   └── common-tasks.md                # 常见开发任务
+├── api/                                # API文档
+│   ├── rest-api.md                    # REST API设计
+│   ├── websocket.md                   # WebSocket协议
+│   ├── authentication.md              # 认证授权
+│   └── error-handling.md              # 错误处理
+├── deployment/                         # 部署运维
+│   ├── docker.md                      # Docker部署
+│   ├── kubernetes.md                  # K8s编排
+│   └── production-checklist.md        # 生产环境检查清单
+├── operations/                         # 运维管理
+│   ├── monitoring.md                  # 监控系统
+│   ├── health-checks.md               # 健康检查
+│   ├── logging.md                     # 日志管理
+│   └── troubleshooting.md             # 问题排查
+├── migration/                          # 迁移指南
+│   ├── from-java-backend.md           # 从Java迁移
+│   └── database-migration.md          # 数据库迁移
+├── reference/                          # 技术参考
+│   ├── configuration-reference.md     # 配置完整参考
+│   ├── cli-commands.md                # CLI命令
+│   └── optimization-guide.md          # 性能优化
+└── reports/                            # 报告归档
+    ├── test-coverage/                 # 测试覆盖率报告
+    ├── business-verification/         # 业务验证报告
+    └── optimization/                  # 优化报告
+```
+
+## 🎯 For Different Roles | 不同角色快速入口
+
+### 🆕 新手开发者 | New Developers
+1. [快速开始](docs/getting-started/quick-start.md) - 5分钟部署
+2. [架构概览](docs/architecture/README.md) - 了解系统设计
+3. [编码规范](docs/development/coding-standards.md) - 代码风格
+
+### 🔧 二次开发者 | Secondary Developers
+1. **[⭐ 二次开发指南](docs/development/secondary-development-guide.md)** - 完整扩展指南
+2. [扩展点文档](docs/development/extension-points.md) - 系统扩展点
+3. [常见任务](docs/development/common-tasks.md) - 开发场景示例
+4. [API参考](docs/api/rest-api.md) - REST API文档
+
+### 🚀 运维工程师 | DevOps Engineers
+1. [Docker部署](docs/deployment/docker.md) - 容器化部署
+2. [监控指南](docs/operations/monitoring.md) - Prometheus + Grafana
+3. [问题排查](docs/operations/troubleshooting.md) - 故障诊断
+
+### 🏗️ 架构师 | Architects
+1. [架构设计](docs/architecture/README.md) - DDD架构详解
+2. [迁移指南](docs/migration/from-java-backend.md) - Java → Go迁移
+3. [性能优化](docs/reference/optimization-guide.md) - 优化策略
+
+## Support | 技术支持
+
+**文档问题 | Documentation Issues:**
+- 📚 [完整文档首页](docs/README.md)
+- 🐛 GitHub Issues - 报告Bug或提问
+- 📧 Email Support - support@example.com
+
+**常见问题 | Common Questions:**
+- [故障排查指南](docs/operations/troubleshooting.md)
+- [API测试说明](docs/api/API_TEST_INSTRUCTIONS.md)
+- [配置参考](docs/reference/configuration-reference.md)
 
 ## Changelog
 
-### v1.0.0
-- Initial release
-- Complete API compatibility with Java implementation
-- JWT authentication
-- PLC integration
-- WMS integration
-- Swagger documentation
+### v1.0.0 (2025-10-07)
+- ✅ Complete API compatibility with Java implementation (120+ endpoints)
+- ✅ JWT authentication with role-based access control
+- ✅ PLC integration via Modbus TCP
+- ✅ WMS third-party integration
+- ✅ Swagger documentation
+- ✅ Prometheus monitoring integration
+- ✅ Comprehensive documentation system (中英文双语)
+- ✅ Docker + Docker Compose deployment
+- ✅ Test coverage 66.4%

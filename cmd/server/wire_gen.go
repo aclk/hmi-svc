@@ -9,7 +9,6 @@ package main
 import (
 	"github.com/google/wire"
 	"go-backend/internal/application/services"
-	"go-backend/internal/domain/auth/service"
 	"go-backend/internal/domain/integration/service"
 	service5 "go-backend/internal/domain/inventory/service"
 	"go-backend/internal/domain/machine/service"
@@ -34,20 +33,24 @@ import (
 func InitializeApplication() (*Application, error) {
 	appConfig := config.NewConfig()
 	typesConfig := ProvideConfig(appConfig)
+	typesLogger := logger.NewLogger()
+	eventPublisher := ProvideEventPublisher(typesLogger)
 	configConfig := ProvideRawConfig(appConfig)
 	databaseDatabase, err := database.NewDatabase(configConfig)
 	if err != nil {
 		return nil, err
 	}
+	db := ProvideGormDB(databaseDatabase)
+	userRepository := ProvideUserRepository(db)
+	userSessionRepository := ProvideUserSessionRepository(db)
+	operationLogRepository := ProvideOperationLogRepository(db)
+	authenticationService := ProvideAuthenticationService(typesLogger, eventPublisher, userRepository, userSessionRepository, operationLogRepository, typesConfig)
+	authService := ProvideJWTAuthService(authenticationService, typesConfig, typesLogger)
 	typesDatabase := ProvideDatabase(databaseDatabase)
-	typesLogger := logger.NewLogger()
-	authserviceService := authservice.NewAuthService(typesDatabase, typesLogger, typesConfig)
-	authService := authservice.NewAuthServiceAdapter(authserviceService)
 	machineserviceService := machineservice.NewMachineService(typesDatabase, typesLogger, typesConfig)
 	serviceService := service.NewWarehouseService(typesDatabase, typesLogger, typesConfig)
 	integrationserviceService := integrationservice.NewIntegrationService(typesDatabase, typesLogger, typesConfig)
 	systemserviceService := systemservice.NewSystemService(typesDatabase, typesLogger, typesConfig)
-	db := ProvideGormDB(databaseDatabase)
 	taskRepository := persistence.NewTaskRepository(db)
 	eventBus := ProvideEventBus()
 	taskService := service2.NewTaskService(taskRepository, typesLogger, eventBus)
@@ -58,11 +61,6 @@ func InitializeApplication() (*Application, error) {
 	serviceRegistry := container.NewServiceRegistry(containerContainer)
 	hub := websocket.NewHub()
 	configService := services.NewConfigService(appConfig)
-	eventPublisher := ProvideEventPublisher(typesLogger)
-	userRepository := ProvideUserRepository(db)
-	userSessionRepository := ProvideUserSessionRepository(db)
-	operationLogRepository := ProvideOperationLogRepository(db)
-	authenticationService := ProvideAuthenticationService(typesLogger, eventPublisher, userRepository, userSessionRepository, operationLogRepository)
 	userTrayPermissionRepository := ProvideUserTrayPermissionRepository(db)
 	userManagementService := ProvideUserManagementService(typesLogger, eventPublisher, userRepository, userTrayPermissionRepository, operationLogRepository)
 	hostInstructionRepository := ProvideHostInstructionRepository(db)
@@ -75,7 +73,12 @@ func InitializeApplication() (*Application, error) {
 	plcMonitoringService := ProvidePLCMonitoringService(typesLogger, eventPublisher, plcTagRepository, operationLogRepository)
 	systemAlarmRepository := ProvideSystemAlarmRepository(db)
 	alarmManagementService := ProvideAlarmManagementService(typesLogger, eventPublisher, systemAlarmRepository, operationLogRepository)
-	v := ProvideHandlers(authService, machineserviceService, serviceService, integrationserviceService, systemserviceService, taskService, operatorService, workloadBalancerService, workflowService, serviceRegistry, hub, containerContainer, typesDatabase, typesLogger, configService, db, authenticationService, userManagementService, instructionProcessingService, systemConfigService, plcMonitoringService, alarmManagementService)
+	permissionRepository := ProvidePermissionRepository(db)
+	permissionService := ProvidePermissionService(typesLogger, permissionRepository)
+	gridRepository := ProvideGridRepository(db)
+	inventoryRepository := ProvideInventoryRepository(db)
+	wmsItemRepository := ProvideWMSItemRepository(db)
+	v := ProvideHandlers(authService, machineserviceService, serviceService, integrationserviceService, systemserviceService, taskService, operatorService, workloadBalancerService, workflowService, serviceRegistry, hub, containerContainer, typesDatabase, typesLogger, configService, db, authenticationService, userManagementService, instructionProcessingService, systemConfigService, plcMonitoringService, alarmManagementService, permissionService, gridRepository, inventoryRepository, wmsItemRepository)
 	router := ProvideRouter(v, appConfig, typesLogger)
 	application := NewApplication(typesConfig, router, serviceRegistry, typesLogger)
 	return application, nil
@@ -104,25 +107,30 @@ var RepositorySet = wire.NewSet(
 	ProvideDictionaryItemRepository,
 	ProvideHostInstructionRepository,
 	ProvideWMSItemRepository,
+	ProvideGridRepository,
+	ProvideInventoryRepository,
 	ProvidePLCTagRepository,
 	ProvideSystemAlarmRepository,
 	ProvidePLCTaskRepository,
+	ProvidePermissionRepository,
 )
 
 // 应用服务提供者集合
 var ApplicationServiceSet = wire.NewSet(
 	ProvideEventPublisher,
 	ProvideAuthenticationService,
+	ProvideJWTAuthService,
 	ProvideUserManagementService,
 	ProvideInstructionProcessingService,
 	ProvideSystemConfigService,
 	ProvidePLCMonitoringService,
 	ProvideAlarmManagementService,
 	ProvideWarehousePLCService,
+	ProvidePermissionService,
 )
 
 // 领域服务提供者集合
-var DomainServiceSet = wire.NewSet(authservice.NewAuthService, authservice.NewAuthServiceAdapter, machineservice.NewMachineService, service.NewWarehouseService, integrationservice.NewIntegrationService, systemservice.NewSystemService, service2.NewTaskService, service5.NewAllocationService, service3.NewOperatorService, service3.NewWorkloadBalancerService, service4.NewWorkflowService, services.NewConfigService)
+var DomainServiceSet = wire.NewSet(machineservice.NewMachineService, service.NewWarehouseService, integrationservice.NewIntegrationService, systemservice.NewSystemService, service2.NewTaskService, service5.NewAllocationService, service3.NewOperatorService, service3.NewWorkloadBalancerService, service4.NewWorkflowService, services.NewConfigService)
 
 // HTTP处理器提供者集合
 var HandlerSet = wire.NewSet(websocket.NewHub, ProvideHandlers)

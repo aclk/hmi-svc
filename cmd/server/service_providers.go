@@ -4,11 +4,13 @@ import (
 	"context"
 
 	"go-backend/internal/application/services"
+	authrepository "go-backend/internal/domain/auth/repository"
 	corerepository "go-backend/internal/domain/core/repository"
 	plcrepository "go-backend/internal/domain/plc/repository"
 	warehouserepository "go-backend/internal/domain/warehouse/repository"
 	warehouseservice "go-backend/internal/domain/warehouse/service"
 	wmsrepository "go-backend/internal/domain/wms/repository"
+	dbrepo "go-backend/internal/infrastructure/database/repositories"
 	"go-backend/internal/infrastructure/events"
 	"go-backend/internal/infrastructure/logging"
 	gormrepo "go-backend/internal/infrastructure/persistence/gorm"
@@ -59,6 +61,16 @@ func ProvideHostInstructionRepository(db *gorm.DB) wmsrepository.HostInstruction
 // ProvideWMSItemRepository 提供物料仓储
 func ProvideWMSItemRepository(db *gorm.DB) wmsrepository.WMSItemRepository {
 	return gormrepo.NewWMSItemRepository(db)
+}
+
+// ProvideGridRepository 提供库位仓储
+func ProvideGridRepository(db *gorm.DB) warehouserepository.GridRepository {
+	return gormrepo.NewGridRepository(db)
+}
+
+// ProvideInventoryRepository 提供库存仓储
+func ProvideInventoryRepository(db *gorm.DB) warehouserepository.InventoryRepository {
+	return gormrepo.NewInventoryRepository(db)
 }
 
 // ProvidePLCTagRepository 提供PLC标签仓储
@@ -166,15 +178,29 @@ func ProvideAuthenticationService(
 	userRepo corerepository.UserRepository,
 	sessionRepo corerepository.UserSessionRepository,
 	operationLogRepo corerepository.OperationLogRepository,
+	config types.Config,
 ) *services.AuthenticationService {
 	loggingLogger := ProvideLoggingLogger(logger)
-	return services.NewAuthenticationService(
+	service := services.NewAuthenticationService(
 		loggingLogger,
 		eventPublisher,
 		userRepo,
 		sessionRepo,
 		operationLogRepo,
 	)
+	if timeout := config.GetDuration("jwt.refresh_expiration"); timeout > 0 {
+		service.SetSessionTimeout(timeout)
+	}
+	return service
+}
+
+// ProvideJWTAuthService 提供实现 types.AuthService 的JWT适配器
+func ProvideJWTAuthService(
+	authService *services.AuthenticationService,
+	config types.Config,
+	logger types.Logger,
+) types.AuthService {
+	return services.NewJWTAuthService(authService, config, logger)
 }
 
 // ProvideUserManagementService 提供用户管理服务
@@ -265,4 +291,17 @@ func ProvideWarehousePLCService(
 ) warehouseservice.PLCService {
 	// simulationMode设为false表示生产模式
 	return warehouseservice.NewPLCService(plcTaskRepo, false)
+}
+
+// ProvidePermissionRepository 提供权限仓储
+func ProvidePermissionRepository(db *gorm.DB) authrepository.PermissionRepository {
+	return dbrepo.NewPermissionRepository(db)
+}
+
+// ProvidePermissionService 提供权限管理服务
+func ProvidePermissionService(
+	logger types.Logger,
+	permissionRepo authrepository.PermissionRepository,
+) *services.PermissionService {
+	return services.NewPermissionService(permissionRepo, logger)
 }

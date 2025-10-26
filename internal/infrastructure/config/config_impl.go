@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/spf13/viper"
 )
 
 // AppConfig 实现 types.Config 接口
@@ -16,11 +18,20 @@ type AppConfig struct {
 func NewConfig() *AppConfig {
 	cfg, err := Load()
 	if err != nil {
+		fmt.Printf("[WARN] Failed to load config: %v, using defaults\n", err)
 		// 使用默认配置
 		cfg = &Config{
 			Server: ServerConfig{
 				Port: 8080,
 				Mode: "debug",
+			},
+			Database: DatabaseConfig{
+				Driver:          "sqlite",
+				URL:             "wms.db",
+				MaxOpenConns:    25,
+				MaxIdleConns:    5,
+				ConnMaxLifetime: 300 * time.Second,
+				LogLevel:        "warn",
 			},
 		}
 	}
@@ -31,6 +42,13 @@ func NewConfig() *AppConfig {
 func (c *AppConfig) Get(key string) interface{} {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+
+	// 优先使用viper获取配置(支持所有配置项)
+	if viper.IsSet(key) {
+		return viper.Get(key)
+	}
+
+	// 回退到结构化配置
 	switch key {
 	case "server.port":
 		return c.config.Server.Port

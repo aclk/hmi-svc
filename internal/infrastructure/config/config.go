@@ -17,6 +17,7 @@ type Config struct {
 	WMS                  WMSConfig                                `mapstructure:"wms"`
 	Logger               LoggerConfig                             `mapstructure:"logger"`
 	Redis                RedisConfig                              `mapstructure:"redis"`
+	Cache                CacheConfig                              `mapstructure:"cache"`
 	ActiveMode           string                                   `mapstructure:"active_mode"`
 	Modes                []ModeProfile                            `mapstructure:"modes"`
 	Capabilities         map[string]CapabilityDefinition          `mapstructure:"capabilities"`
@@ -109,11 +110,33 @@ type LoggerConfig struct {
 
 // RedisConfig Redis配置
 type RedisConfig struct {
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	Password string `mapstructure:"password"`
-	DB       int    `mapstructure:"db"`
-	PoolSize int    `mapstructure:"pool_size"`
+	Host         string        `mapstructure:"host"`
+	Port         int           `mapstructure:"port"`
+	Password     string        `mapstructure:"password"`
+	DB           int           `mapstructure:"db"`
+	PoolSize     int           `mapstructure:"pool_size"`
+	MinIdleConns int           `mapstructure:"min_idle_conns"`
+	MaxRetries   int           `mapstructure:"max_retries"`
+	DialTimeout  int           `mapstructure:"dial_timeout"`
+	ReadTimeout  int           `mapstructure:"read_timeout"`
+	WriteTimeout int           `mapstructure:"write_timeout"`
+	PoolTimeout  int           `mapstructure:"pool_timeout"`
+	IdleTimeout  int           `mapstructure:"idle_timeout"`
+	KeyPrefix    string        `mapstructure:"key_prefix"`
+	DefaultTTL   int           `mapstructure:"default_ttl"`
+	Enabled      bool          `mapstructure:"enabled"`
+	Cluster      bool          `mapstructure:"cluster"`
+	Nodes        []string      `mapstructure:"nodes"`
+}
+
+// CacheConfig 缓存配置
+type CacheConfig struct {
+	Redis      RedisConfig `mapstructure:"redis"`
+	Strategy   string      `mapstructure:"strategy"`
+	DefaultTTL int         `mapstructure:"default_ttl"`
+	LRUCapacity int        `mapstructure:"lru_capacity"`
+	Replicas   int         `mapstructure:"replicas"`
+	Nodes      []string    `mapstructure:"nodes"`
 }
 
 // Load 加载配置

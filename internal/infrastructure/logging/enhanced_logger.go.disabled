@@ -1,0 +1,647 @@
+package logging
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"gopkg.in/natefinch/lumberjack.v2"
+)
+
+// EnhancedLogger 增强日志器
+type EnhancedLogger struct {
+	logger          *zap.Logger
+	sugar           *zap.SugaredLogger
+	config          *EnhancedLoggerConfig
+	mu              sync.RWMutex
+	fields          map[string]interface{}
+	correlationID   string
+	requestID       string
+	userID          string
+	traceID         string
+	middlewareStack []string
+}
+
+// EnhancedLoggerConfig 增强日志配置
+type EnhancedLoggerConfig struct {
+	Level      string `yaml:"level"`       // debug, info, warn, error
+	Format     string `yaml:"format"`      // json, console
+	Output     string `yaml:"output"`      // stdout, stderr, file, both
+	Filename   string `yaml:"filename"`    // 日志文件名
+	MaxSize    int    `yaml:"max_size"`    // MB
+	MaxBackups int    `yaml:"max_backups"` // 备份文件数
+	MaxAge     int    `yaml:"max_age"`     // 保留天数
+	Compress   bool   `yaml:"compress"`    // 压缩
+	EnableCaller bool `yaml:"enable_caller"` // 启用调用者信息
+	EnableStacktrace bool `yaml:"enable_stacktrace"` // 启用堆栈跟踪
+
+	// 高级配置
+	Sampling *SamplingConfig `yaml:"sampling"`        // 采样配置
+	Encoder  *EncoderConfig  `yaml:"encoder"`         // 编码器配置
+	OutputPaths []string      `yaml:"output_paths"`    // 输出路径
+	ErrorOutputPaths []string `yaml:"error_output_paths"` // 错误输出路径
+}
+
+// SamplingConfig 采样配置
+type SamplingConfig struct {
+	Enabled    bool    `yaml:"enabled"`
+	Level      string  `yaml:"level"`      // 采样级别
+	Tick       int     `yaml:"tick"`       // 采样间隔
+	First      int     `yaml:"first"`      // 每个tick保留的条目
+	Thereafter int     `yaml:"thereafter"` // 后续采样率
+}
+
+// EncoderConfig 编码器配置
+type EncoderConfig struct {
+	TimeKey        string `yaml:"time_key"`
+	LevelKey       string `yaml:"level_key"`
+	NameKey        string `yaml:"name_key"`
+	CallerKey      string `yaml:"caller_key"`
+	FunctionKey    string `yaml:"function_key"`
+	MessageKey     string `yaml:"message_key"`
+	StacktraceKey  string `yaml:"stacktrace_key"`
+	EncodeLevel    string `yaml:"encode_level"`    // capital, capitalColor, lowercase, lowercaseColor
+	EncodeTime     string `yaml:"encode_time"`     // iso8601, millis, nanos, epoch
+	EncodeDuration string `yaml:"encode_duration"` // seconds, nanos, ms, string
+}
+
+// LogEntry 日志条目
+type LogEntry struct {
+	Timestamp    time.Time              `json:"timestamp"`
+	Level        string                 `json:"level"`
+	Message      string                 `json:"message"`
+	Logger       string                 `json:"logger,omitempty"`
+	Caller       string                 `json:"caller,omitempty"`
+	Function      string                 `json:"function,omitempty"`
+	Stack        string                 `json:"stack,omitempty"`
+	Fields       map[string]interface{} `json:"fields,omitempty"`
+	RequestID    string                 `json:"request_id,omitempty"`
+	CorrelationID string               `json:"correlation_id,omitempty"`
+	UserID       string                 `json:"user_id,omitempty"`
+	TraceID      string                 `json:"trace_id,omitempty"`
+	Duration     string                 `json:"duration,omitempty"`
+	Error        string                 `json:"error,omitempty"`
+}
+
+// NewEnhancedLogger 创建增强日志器
+func NewEnhancedLogger(config *EnhancedLoggerConfig) (*EnhancedLogger, error) {
+	if config == nil {
+		config = &EnhancedLoggerConfig{
+			Level:         "info",
+			Format:        "json",
+			Output:        "stdout",
+			MaxSize:       100,
+			MaxBackups:    3,
+			MaxAge:        7,
+			Compress:      true,
+			EnableCaller:  true,
+			EnableStacktrace: false,
+		}
+	}
+
+	// 创建zap配置
+	zapConfig := zap.NewProductionConfig()
+
+	// 设置日志级别
+	level, err := zapcore.ParseLevel(config.Level)
+	if err != nil {
+		return nil, fmt.Errorf("invalid log level: %w", err)
+	}
+	zapConfig.Level = zap.NewAtomicLevelAt(level)
+
+	// 设置编码器
+	if config.Format == "console" {
+		zapConfig.Encoding = "console"
+		zapConfig.EncoderConfig = zap.NewDevelopmentEncoderConfig()
+	} else {
+		zapConfig.Encoding = "json"
+		zapConfig.EncoderConfig = zap.NewProductionEncoderConfig()
+	}
+
+	// 配置编码器
+	if config.Encoder != nil {
+		configureEncoder(&zapConfig.EncoderConfig, config.Encoder)
+	}
+
+	// 设置输出
+	zapConfig.OutputPaths = getOutputPaths(config)
+	zapConfig.ErrorOutputPaths = getErrorOutputPaths(config)
+
+	// 设置采样
+	if config.Sampling != nil && config.Sampling.Enabled {
+		level, err := zapcore.ParseLevel(config.Sampling.Level)
+		if err == nil {
+			zapConfig.Sampling = &zap.SamplingConfig{
+				Initial:    config.Sampling.First,
+				Thereafter: config.Sampling.Thereafter,
+				Tick:       time.Duration(config.Sampling.Tick) * time.Second,
+			}
+		}
+	}
+
+	// 构建logger
+	logger, err := zapConfig.Build(
+		zap.AddCaller(),
+		zap.AddStacktrace(zapcore.ErrorLevel),
+		zap.AddCallerSkip(1),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build logger: %w", err)
+	}
+
+	return &EnhancedLogger{
+		logger: logger,
+		sugar:  logger.Sugar(),
+		config: config,
+		fields: make(map[string]interface{}),
+	}, nil
+}
+
+// configureEncoder 配置编码器
+func configureEncoder(config *zapcore.EncoderConfig, encoderConfig *EncoderConfig) {
+	if encoderConfig.TimeKey != "" {
+		config.TimeKey = encoderConfig.TimeKey
+	}
+	if encoderConfig.LevelKey != "" {
+		config.LevelKey = encoderConfig.LevelKey
+	}
+	if encoderConfig.NameKey != "" {
+		config.NameKey = encoderConfig.NameKey
+	}
+	if encoderConfig.CallerKey != "" {
+		config.CallerKey = encoderConfig.CallerKey
+	}
+	if encoderConfig.FunctionKey != "" {
+		config.FunctionKey = encoderConfig.FunctionKey
+	}
+	if encoderConfig.MessageKey != "" {
+		config.MessageKey = encoderConfig.MessageKey
+	}
+	if encoderConfig.StacktraceKey != "" {
+		config.StacktraceKey = encoderConfig.StacktraceKey
+	}
+
+	// 配置编码方式
+	switch strings.ToLower(encoderConfig.EncodeLevel) {
+	case "capital":
+		config.EncodeLevel = zapcore.CapitalLevelEncoder
+	case "capitalcolor":
+		config.EncodeLevel = zapcore.CapitalColorLevelEncoder
+	case "lowercase":
+		config.EncodeLevel = zapcore.LowercaseLevelEncoder
+	case "lowercasecolor":
+		config.EncodeLevel = zapcore.LowercaseColorLevelEncoder
+	}
+
+	switch strings.ToLower(encoderConfig.EncodeTime) {
+	case "iso8601":
+		config.EncodeTime = zapcore.ISO8601TimeEncoder
+	case "millis":
+		config.EncodeTime = zapcore.EpochMillisTimeEncoder
+	case "nanos":
+		config.EncodeTime = zapcore.EpochNanosTimeEncoder
+	case "epoch":
+		config.EncodeTime = zapcore.EpochTimeEncoder
+	}
+
+	switch strings.ToLower(encoderConfig.EncodeDuration) {
+	case "seconds":
+		config.EncodeDuration = zapcore.SecondsDurationEncoder
+	case "nanos":
+		config.EncodeDuration = zapcore.NanosDurationEncoder
+	case "ms":
+		config.EncodeDuration = zapcore.MillisDurationEncoder
+	case "string":
+		config.EncodeDuration = zapcore.StringDurationEncoder
+	}
+}
+
+// getOutputPaths 获取输出路径
+func getOutputPaths(config *EnhancedLoggerConfig) []string {
+	if len(config.OutputPaths) > 0 {
+		return config.OutputPaths
+	}
+
+	switch config.Output {
+	case "stdout":
+		return []string{"stdout"}
+	case "stderr":
+		return []string{"stderr"}
+	case "file":
+		if config.Filename != "" {
+			return []string{config.Filename}
+		}
+		return []string{"app.log"}
+	case "both":
+		return []string{"stdout", config.Filename}
+	default:
+		return []string{"stdout"}
+	}
+}
+
+// getErrorOutputPaths 获取错误输出路径
+func getErrorOutputPaths(config *EnhancedLoggerConfig) []string {
+	if len(config.ErrorOutputPaths) > 0 {
+		return config.ErrorOutputPaths
+	}
+
+	switch config.Output {
+	case "stderr":
+		return []string{"stderr"}
+	case "file":
+		if config.Filename != "" {
+			return []string{config.Filename + ".error"}
+		}
+		return []string{"app.error.log"}
+	default:
+		return []string{"stderr"}
+	}
+}
+
+// WithFields 添加字段
+func (el *EnhancedLogger) WithFields(fields map[string]interface{}) Logger {
+	el.mu.Lock()
+	defer el.mu.Unlock()
+
+	newFields := make(map[string]interface{})
+	for k, v := range el.fields {
+		newFields[k] = v
+	}
+	for k, v := range fields {
+		newFields[k] = v
+	}
+
+	return &EnhancedLogger{
+		logger:    el.logger,
+		sugar:     el.sugar,
+		config:    el.config,
+		fields:    newFields,
+		requestID: el.requestID,
+		userID:    el.userID,
+		traceID:   el.traceID,
+	}
+}
+
+// WithContext 添加上下文
+func (el *EnhancedLogger) WithContext(ctx context.Context) Logger {
+	fields := make(map[string]interface{})
+
+	// 提取上下文字段
+	if requestID := ctx.Value("request_id"); requestID != nil {
+		fields["request_id"] = requestID
+		el.requestID = fmt.Sprintf("%v", requestID)
+	}
+	if userID := ctx.Value("user_id"); userID != nil {
+		fields["user_id"] = userID
+		el.userID = fmt.Sprintf("%v", userID)
+	}
+	if traceID := ctx.Value("trace_id"); traceID != nil {
+		fields["trace_id"] = traceID
+		el.traceID = fmt.Sprintf("%v", traceID)
+	}
+	if correlationID := ctx.Value("correlation_id"); correlationID != nil {
+		fields["correlation_id"] = correlationID
+		el.correlationID = fmt.Sprintf("%v", correlationID)
+	}
+
+	return el.WithFields(fields)
+}
+
+// Debug 调试日志
+func (el *EnhancedLogger) Debug(ctx context.Context, msg string, fields ...interface{}) {
+	el.log(ctx, zapcore.DebugLevel, msg, fields...)
+}
+
+// Info 信息日志
+func (el *EnhancedLogger) Info(ctx context.Context, msg string, fields ...interface{}) {
+	el.log(ctx, zapcore.InfoLevel, msg, fields...)
+}
+
+// Warn 警告日志
+func (el *EnhancedLogger) Warn(ctx context.Context, msg string, fields ...interface{}) {
+	el.log(ctx, zapcore.WarnLevel, msg, fields...)
+}
+
+// Error 错误日志
+func (el *EnhancedLogger) Error(ctx context.Context, msg string, err error, fields ...interface{}) {
+	if err != nil {
+		fields = append(fields, "error", err.Error())
+	}
+	el.log(ctx, zapcore.ErrorLevel, msg, fields...)
+}
+
+// Fatal 致命错误日志
+func (el *EnhancedLogger) Fatal(ctx context.Context, msg string, err error, fields ...interface{}) {
+	if err != nil {
+		fields = append(fields, "error", err.Error())
+	}
+	el.log(ctx, zapcore.FatalLevel, msg, fields...)
+}
+
+// log 记录日志
+func (el *EnhancedLogger) log(ctx context.Context, level zapcore.Level, msg string, fields ...interface{}) {
+	el.mu.RLock()
+	defer el.mu.RUnlock()
+
+	// 构建zap字段
+	zapFields := make([]zap.Field, 0, len(el.fields)+len(fields)/2)
+
+	// 添加持久字段
+	for k, v := range el.fields {
+		zapFields = append(zapFields, zap.Any(k, v))
+	}
+
+	// 添加临时字段
+	for i := 0; i < len(fields); i += 2 {
+		if i+1 < len(fields) {
+			if key, ok := fields[i].(string); ok {
+				zapFields = append(zapFields, zap.Any(key, fields[i+1]))
+			}
+		}
+	}
+
+	// 记录日志
+	switch level {
+	case zapcore.DebugLevel:
+		el.logger.Debug(msg, zapFields...)
+	case zapcore.InfoLevel:
+		el.logger.Info(msg, zapFields...)
+	case zapcore.WarnLevel:
+		el.logger.Warn(msg, zapFields...)
+	case zapcore.ErrorLevel:
+		el.logger.Error(msg, zapFields...)
+	case zapcore.FatalLevel:
+		el.logger.Fatal(msg, zapFields...)
+	}
+}
+
+// GetZapLogger 获取原生zap logger
+func (el *EnhancedLogger) GetZapLogger() *zap.Logger {
+	return el.logger
+}
+
+// GetSugar 获取sugar logger
+func (el *EnhancedLogger) GetSugar() *zap.SugaredLogger {
+	return el.sugar
+}
+
+// RotateLogs 轮换日志
+func (el *EnhancedLogger) RotateLogs() error {
+	// 如果是文件输出，执行轮换
+	if el.config.Output == "file" && el.config.Filename != "" {
+		writer := &lumberjack.Logger{
+			Filename:   el.config.Filename,
+			MaxSize:    el.config.MaxSize,
+			MaxBackups: el.config.MaxBackups,
+			MaxAge:     el.config.MaxAge,
+			Compress:   el.config.Compress,
+		}
+		return writer.Rotate()
+	}
+	return nil
+}
+
+// Flush 刷新日志
+func (el *EnhancedLogger) Flush() {
+	if el.logger != nil {
+		_ = el.logger.Sync()
+	}
+}
+
+// LoggerManager 日志管理器
+type LoggerManager struct {
+	loggers map[string]*EnhancedLogger
+	config  *EnhancedLoggerConfig
+	mu      sync.RWMutex
+}
+
+// NewLoggerManager 创建日志管理器
+func NewLoggerManager(config *EnhancedLoggerConfig) *LoggerManager {
+	return &LoggerManager{
+		loggers: make(map[string]*EnhancedLogger),
+		config:  config,
+	}
+}
+
+// GetLogger 获取日志器
+func (lm *LoggerManager) GetLogger(name string) (*EnhancedLogger, error) {
+	lm.mu.RLock()
+	logger, exists := lm.loggers[name]
+	lm.mu.RUnlock()
+
+	if exists {
+		return logger, nil
+	}
+
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+
+	// 双重检查
+	if logger, exists := lm.loggers[name]; exists {
+		return logger, nil
+	}
+
+	// 创建新的日志器
+	logger, err := NewEnhancedLogger(lm.config)
+	if err != nil {
+		return nil, err
+	}
+
+	lm.loggers[name] = logger
+	return logger, nil
+}
+
+// CloseAll 关闭所有日志器
+func (lm *LoggerManager) CloseAll() {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+
+	for _, logger := range lm.loggers {
+		logger.Flush()
+	}
+
+	lm.loggers = make(map[string]*EnhancedLogger)
+}
+
+// LogAnalyzer 日志分析器
+type LogAnalyzer struct {
+	entries []LogEntry
+	mu      sync.RWMutex
+}
+
+// NewLogAnalyzer 创建日志分析器
+func NewLogAnalyzer() *LogAnalyzer {
+	return &LogAnalyzer{
+		entries: make([]LogEntry, 0),
+	}
+}
+
+// AddEntry 添加日志条目
+func (la *LogAnalyzer) AddEntry(entry LogEntry) {
+	la.mu.Lock()
+	defer la.mu.Unlock()
+
+	la.entries = append(la.entries, entry)
+
+	// 保持最近10000条
+	if len(la.entries) > 10000 {
+		la.entries = la.entries[1:]
+	}
+}
+
+// GetEntries 获取日志条目
+func (la *LogAnalyzer) GetEntries(level, logger string, limit int) []LogEntry {
+	la.mu.RLock()
+	defer la.mu.RUnlock()
+
+	var result []LogEntry
+	count := 0
+
+	for i := len(la.entries) - 1; i >= 0 && count < limit; i-- {
+		entry := la.entries[i]
+
+		if level != "" && entry.Level != level {
+			continue
+		}
+		if logger != "" && entry.Logger != logger {
+			continue
+		}
+
+		result = append(result, entry)
+		count++
+	}
+
+	return result
+}
+
+// Search 搜索日志
+func (la *LogAnalyzer) Search(query string) []LogEntry {
+	la.mu.RLock()
+	defer la.mu.RUnlock()
+
+	var result []LogEntry
+	for _, entry := range la.entries {
+		if strings.Contains(entry.Message, query) {
+			result = append(result, entry)
+		}
+	}
+
+	return result
+}
+
+// GetStats 获取统计信息
+func (la *LogAnalyzer) GetStats() map[string]int {
+	la.mu.RLock()
+	defer la.mu.RUnlock()
+
+	stats := make(map[string]int)
+	for _, entry := range la.entries {
+		stats[entry.Level]++
+	}
+
+	return stats
+}
+
+// LogFormatter 日志格式化器
+type LogFormatter struct {
+	config *EnhancedLoggerConfig
+}
+
+// NewLogFormatter 创建日志格式化器
+func NewLogFormatter(config *EnhancedLoggerConfig) *LogFormatter {
+	return &LogFormatter{
+		config: config,
+	}
+}
+
+// Format 格式化日志条目
+func (lf *LogFormatter) Format(entry LogEntry) ([]byte, error) {
+	if lf.config.Format == "json" {
+		return json.Marshal(entry)
+	}
+
+	// 控制台格式
+	var buf bytes.Buffer
+	buf.WriteString(fmt.Sprintf("[%s] %s", entry.Timestamp.Format("2006-01-02 15:04:05"), entry.Level))
+
+	if entry.Logger != "" {
+		buf.WriteString(fmt.Sprintf(" [%s]", entry.Logger))
+	}
+
+	if entry.Caller != "" {
+		buf.WriteString(fmt.Sprintf(" [%s]", entry.Caller))
+	}
+
+	buf.WriteString(fmt.Sprintf(" %s", entry.Message))
+
+	// 添加字段
+	if len(entry.Fields) > 0 {
+		buf.WriteString(" |")
+		for k, v := range entry.Fields {
+			buf.WriteString(fmt.Sprintf(" %s=%v", k, v))
+		}
+	}
+
+	if entry.Error != "" {
+		buf.WriteString(fmt.Sprintf(" | error=%s", entry.Error))
+	}
+
+	buf.WriteString("\n")
+	return buf.Bytes(), nil
+}
+
+// ContextBuilder 上下文构建器
+type ContextBuilder struct {
+	ctx    context.Context
+	values map[string]interface{}
+}
+
+// NewContextBuilder 创建上下文构建器
+func NewContextBuilder(ctx context.Context) *ContextBuilder {
+	return &ContextBuilder{
+		ctx:    ctx,
+		values: make(map[string]interface{}),
+	}
+}
+
+// WithRequestID 添加请求ID
+func (cb *ContextBuilder) WithRequestID(requestID string) *ContextBuilder {
+	cb.values["request_id"] = requestID
+	return cb
+}
+
+// WithUserID 添加用户ID
+func (cb *ContextBuilder) WithUserID(userID string) *ContextBuilder {
+	cb.values["user_id"] = userID
+	return cb
+}
+
+// WithTraceID 添加追踪ID
+func (cb *ContextBuilder) WithTraceID(traceID string) *ContextBuilder {
+	cb.values["trace_id"] = traceID
+	return cb
+}
+
+// WithCorrelationID 添加关联ID
+func (cb *ContextBuilder) WithCorrelationID(correlationID string) *ContextBuilder {
+	cb.values["correlation_id"] = correlationID
+	return cb
+}
+
+// Build 构建上下文
+func (cb *ContextBuilder) Build() context.Context {
+	for k, v := range cb.values {
+		cb.ctx = context.WithValue(cb.ctx, k, v)
+	}
+	return cb.ctx
+}

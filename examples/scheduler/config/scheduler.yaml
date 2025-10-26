@@ -1,0 +1,256 @@
+# VLM HMI 定时任务系统配置文件
+
+# 调度器核心配置
+scheduler:
+  max_concurrent_tasks: 50        # 最大并发任务数
+  goroutine_pool_size: 20         # Goroutine池大小
+  metrics_interval: 30s           # 指标收集间隔
+  shutdown_timeout: 30s           # 关闭超时时间
+  enable_metrics: true            # 启用指标收集
+  enable_health_check: true       # 启用健康检查
+
+# 任务配置
+tasks:
+  # PLC心跳检测任务
+  plc_heartbeat:
+    enabled: true
+    interval: 3s                   # 执行间隔
+    timeout: 2s                    # 超时时间
+    max_retries: 3                 # 最大重试次数
+    retry_delay: 1s                # 重试延迟
+    description: "PLC心跳检测任务"
+    config:
+      heart_beat_tag: "HMI_HEART_BEAT"
+      connected_message: "PLC CONNECTED"
+      disconnected_message: "PLC CONNECT FAILED"
+      web_socket_topic: "/topic/plcstatus"
+      success_threshold: 3
+      failure_threshold: 2
+
+  # 激光设备心跳检测任务
+  laser_heartbeat:
+    enabled: true
+    interval: 60s                  # 执行间隔
+    timeout: 15s                   # 超时时间
+    max_retries: 2                 # 最大重试次数
+    retry_delay: 5s                # 重试延迟
+    description: "激光设备心跳检测任务"
+    config:
+      server_ip: "10.11.1.161"
+      server_port: 2020
+      heartbeat_message: "LASER_HEART"
+      expected_response: "LASER_HEART_OK NO_ERR"
+      web_socket_topic: "/topic/laserHeartBeat"
+      connection_timeout: 10s
+      read_timeout: 5s
+      write_timeout: 5s
+
+  # 托盘到达检测任务
+  tray_detection:
+    enabled: true
+    interval: 500ms                 # 执行间隔
+    timeout: 200ms                  # 超时时间
+    max_retries: 1                 # 最大重试次数
+    retry_delay: 100ms              # 重试延迟
+    description: "托盘到达检测任务"
+    config:
+      plc_tags:
+        - "getTray_trayCode1"
+        - "getTray_storageCode1"
+        - "getTray_statusCode1"
+        - "getTray_taskId1"
+        - "getTray_queueId1"
+        - "getTray_trayCode2"
+        - "getTray_storageCode2"
+        - "getTray_statusCode2"
+        - "getTray_taskId2"
+        - "getTray_queueId2"
+      web_socket_topic: "/topic/trayArrived"
+      status_codes: ["5", "6"]
+      detection_threshold: 1
+      reset_threshold: 3
+      enable_debounce: true
+
+  # 健康检查任务
+  health_check:
+    enabled: true
+    interval: 5s                    # 执行间隔
+    timeout: 3s                     # 超时时间
+    max_retries: 3                 # 最大重试次数
+    retry_delay: 1s                 # 重试延迟
+    description: "系统健康检查任务"
+    config:
+      web_socket_topic: "/topic/checkhealth"
+      max_consecutive_fails: 3
+      enable_ping_check: true
+      enable_port_check: true
+      enable_api_check: true
+      ping_timeout: 2s
+      targets:
+        - name: "WMS_Service"
+          host: "127.0.0.1"
+          port: 8081
+          enabled: true
+          checks: ["ping", "port"]
+          metadata:
+            service: "wms"
+            environment: "production"
+
+  # 设备状态监控任务
+  device_status:
+    enabled: true
+    interval: 1s                    # 执行间隔
+    timeout: 500ms                  # 超时时间
+    max_retries: 1                 # 最大重试次数
+    retry_delay: 200ms              # 重试延迟
+    description: "设备状态监控任务"
+    config:
+      monitor_groups:
+        - name: "lift_status"
+          description: "升降台状态监控"
+          plc_tags:
+            - "lift_start_test"
+            - "operatorCtrl_tag1"
+            - "HMI_rActVelo15"
+            - "loop_count"
+          enabled: true
+          check_type: "status"
+          metadata:
+            location: "main_hall"
+        - name: "running_status"
+          description: "运行状态监控"
+          plc_tags:
+            - "HMI_AUTO_RUN"
+            - "HMI_bAuto"
+          enabled: true
+          check_type: "status"
+          metadata:
+            critical: "true"
+        - name: "charging_status"
+          description: "充电状态监控"
+          plc_tags:
+            - "HMI_bPowerOn0"
+            - "HMI_bPowerOn1"
+            - "HMI_bPowerOn2"
+            - "HMI_bPowerOn3"
+          enabled: true
+          check_type: "value"
+          metadata:
+            system: "power"
+        - name: "error_status"
+          description: "错误状态监控"
+          plc_tags:
+            - "error_10900"
+            - "error_10901"
+            - "error_10902"
+            - "error_10903"
+            - "error_10904"
+            - "error_10905"
+            - "tray_height_error"
+          enabled: true
+          check_type: "alert"
+          metadata:
+            priority: "high"
+      web_socket_topics:
+        lift_status: "/topic/getLiftStatus"
+        running_status: "/topic/getRunningStatus"
+        charging_status: "/topic/getChargingState"
+        error_status: "/topic/error"
+      enable_alerts: true
+      history_size: 100
+      enable_prediction: false
+
+  # 系统维护任务
+  system_maintenance:
+    enabled: true
+    interval: 1h                     # 执行间隔
+    timeout: 10m                    # 超时时间
+    max_retries: 1                 # 最大重试次数
+    retry_delay: 5m                 # 重试延迟
+    description: "系统维护任务"
+    config:
+      cache_cleanup:
+        enabled: true
+        interval: 1h
+        retention_period: 24h
+        max_size: 104857600        # 100MB
+        paths: ["/tmp/cache", "./cache"]
+        patterns: ["*.tmp", "*.cache"]
+        dry_run: false
+      log_cleanup:
+        enabled: true
+        interval: 24h
+        retention_period: 168h      # 7 days
+        max_size: 524288000       # 500MB
+        paths: ["./logs", "/var/log/app"]
+        patterns: ["*.log", "*.log.*"]
+        dry_run: false
+      memory_cleanup:
+        enabled: true
+        interval: 30m
+      temp_file_cleanup:
+        enabled: true
+        interval: 2h
+        retention_period: 1h
+        max_size: 52428800        # 50MB
+        paths: ["/tmp"]
+        patterns: ["*.tmp", "*.temp", "temp*"]
+        dry_run: false
+      web_socket_topic: "/topic/maintenance"
+      enable_metrics: true
+      metrics_interval: 5m
+      run_schedule: "hourly"
+      notification: true
+
+# 数据库配置
+database:
+  type: sqlite
+  connection_string: "scheduler.db"
+  max_connections: 10
+  max_idle_time: 5m
+  enable_metrics: true
+
+# 监控配置
+monitoring:
+  enabled: true
+  port: 9090
+  path: "/metrics"
+  metrics_interval: 30s
+  enable_health: true
+  enable_pprof: true
+  enable_alerts: false
+  logging:
+    level: "info"
+    format: "json"
+    output: "stdout"
+    max_size: 100
+    max_backups: 3
+    max_age: 7
+  alerts:
+    enabled: false
+    webhook: ""
+    email:
+      enabled: false
+      smtp:
+        host: ""
+        port: 587
+        username: ""
+        password: ""
+        use_tls: true
+      from: ""
+      to: []
+      subject: "VLM Scheduler Alert"
+    slack:
+      enabled: false
+      webhook: ""
+      channel: "#alerts"
+      username: "scheduler"
+      icon_emoji: ":warning:"
+    thresholds:
+      error_rate:
+        task_name: "*"
+        metric: "error_rate"
+        warning_level: 5.0
+        critical_level: 10.0
+        duration: 5m
+        enabled: true

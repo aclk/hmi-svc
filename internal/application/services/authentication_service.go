@@ -47,6 +47,13 @@ func NewAuthenticationService(
 	}
 }
 
+// SetSessionTimeout 设置会话超时时间
+func (s *AuthenticationService) SetSessionTimeout(timeout time.Duration) {
+	if timeout > 0 {
+		s.sessionTimeout = timeout
+	}
+}
+
 // LoginCommand 登录命令
 type LoginCommand struct {
 	Username  string `json:"username" validate:"required"`
@@ -204,6 +211,97 @@ func (s *AuthenticationService) Logout(ctx context.Context, cmd *LogoutCommand) 
 	s.logger.Info(ctx, "用户登出成功", "user_id", session.UserID)
 
 	return nil
+}
+
+// RefreshSessionCommand 刷新会话命令
+// 说明:
+// - Go 版后端沿用旧系统“刷新 AccessToken 等于续期登录态”的语义。
+// - 前端会把老的 RefreshToken 直接提交给此命令；我们据此生成一条全新的会话记录。
+// - 这样既能满足审计（老记录被标记退出）、又能沿用原系统的黑名单逻辑。
+type RefreshSessionCommand struct {
+	SessionToken string `json:"session_token" validate:"required"`
+	IPAddress    string `json:"ip_address"`
+	UserAgent    string `json:"user_agent"`
+}
+
+// RefreshSession 刷新用户会话并返回新的登录结果
+// 业务语义:
+// 1. 校验提交的刷新令牌仍然有效（未过期、未人为失效）。
+// 2. 将旧会话标记为退出, 生成一条包含新 SessionToken 的记录 —— 对齐 Java 版的“会话轮换”行为。
+// 3. 传回新的 SessionToken, 供 JWT 适配层作为 RefreshToken 回给前端。
+// 4. IP / UserAgent 优先使用调用方传入的最新信息, 缺省则沿用旧值, 便于审计追踪。
+func (s *AuthenticationService) RefreshSession(ctx context.Context, cmd *RefreshSessionCommand) (*LoginResult, error) {
+	if cmd.SessionToken == "" {
+		return nil, fmt.Errorf("刷新令牌不能为空")
+	}
+
+	session, err := s.sessionRepo.FindByToken(ctx, cmd.SessionToken)
+	if err != nil {
+		return nil, fmt.Errorf("查询会话失败: %w", err)
+	}
+	if session == nil {
+		return nil, fmt.Errorf("刷新令牌无效")
+	}
+
+	if !session.IsValid() {
+		return nil, fmt.Errorf("刷新令牌已过期")
+	}
+
+	user := session.User
+	if user == nil {
+		user, err = s.userRepo.FindByID(ctx, session.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("查询用户失败: %w", err)
+		}
+		if user == nil {
+			return nil, fmt.Errorf("用户不存在")
+		}
+	}
+
+	newToken, err := s.generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("生成会话令牌失败: %w", err)
+	}
+
+	// 标记旧会话失效
+	session.Logout()
+	if err := s.sessionRepo.Update(ctx, session); err != nil {
+		return nil, fmt.Errorf("更新旧会话失败: %w", err)
+	}
+
+	// 创建新的会话记录
+	expiresAt := time.Now().Add(s.sessionTimeout)
+	newSession := &entity.UserSession{
+		UserID:       user.ID,
+		SessionToken: newToken,
+		IPAddress:    coalesce(cmd.IPAddress, session.IPAddress),
+		UserAgent:    coalesce(cmd.UserAgent, session.UserAgent),
+		ExpiresAt:    expiresAt,
+		IsActive:     true,
+	}
+
+	if err := s.sessionRepo.Save(ctx, newSession); err != nil {
+		return nil, fmt.Errorf("创建新会话失败: %w", err)
+	}
+
+	s.logger.Info(ctx, "刷新用户会话成功", "user_id", user.ID)
+
+	return &LoginResult{
+		User:         user,
+		SessionToken: newToken,
+		ExpiresAt:    expiresAt,
+	}, nil
+}
+
+// coalesce 返回第一个非空字符串
+// 说明: 刷新登录时, 调用方可能未显式传 IP/UserAgent, 这里保证审计字段不会被清空。
+func coalesce(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // ValidateSessionCommand 验证会话命令

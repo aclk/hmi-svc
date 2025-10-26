@@ -1,0 +1,573 @@
+package websocket
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	"go-backend/internal/shared/types"
+	"github.com/gorilla/websocket"
+)
+
+// PositionHandler 手动定位处理器
+type PositionHandler struct {
+	logger       types.Logger
+	tasks        map[string]*PositionTask
+	activeTasks  map[string]*PositionTask
+	mutex        sync.RWMutex
+	config       *PositionConfig
+	deviceSvc    DeviceService
+}
+
+// PositionConfig 定位配置
+type PositionConfig struct {
+	MaxConcurrentTasks int           `json:"maxConcurrentTasks"` // 最大并发任务数
+	DefaultTimeout     time.Duration `json:"defaultTimeout"`     // 默认超时时间
+	DefaultSpeed       float64       `json:"defaultSpeed"`       // 默认速度
+	DefaultPrecision   float64       `json:"defaultPrecision"`   // 默认精度
+	SafetyCheckEnabled bool          `json:"safetyCheckEnabled"` // 是否启用安全检查
+	CollisionDetection bool          `json:"collisionDetection"` // 是否启用碰撞检测
+}
+
+// PositionTask 定位任务
+type PositionTask struct {
+	TaskID       string                `json:"taskId"`       // 任务ID
+	DeviceID     string                `json:"deviceId"`     // 设备ID
+	Request      *PositionRequest      `json:"request"`      // 定位请求
+	Status       string                `json:"status"`       // 任务状态
+	Progress     float64               `json:"progress"`     // 进度
+	CurrentPos   Position              `json:"currentPos"`   // 当前位置
+	TargetPos    Position              `json:"targetPos"`    // 目标位置
+	StartTime    time.Time             `json:"startTime"`    // 开始时间
+	EndTime      *time.Time            `json:"endTime"`      // 结束时间
+	ETA          time.Time             `json:"eta"`          // 预计完成时间
+	Error        *WSError              `json:"error"`        // 错误信息
+	Sessions     []string              `json:"sessions"`     // 订阅的会话
+	Timeline     []PositionEvent       `json:"timeline"`     // 事件时间线
+	Metadata     map[string]interface{} `json:"metadata"`     // 元数据
+}
+
+// Position 坐标位置
+type Position struct {
+	X float64 `json:"x"` // X坐标
+	Y float64 `json:"y"` // Y坐标
+	Z float64 `json:"z"` // Z坐标
+}
+
+// PositionEvent 定位事件
+type PositionEvent struct {
+	Timestamp   time.Time              `json:"timestamp"`   // 时间戳
+	EventType   string                 `json:"eventType"`   // 事件类型
+	Message     string                 `json:"message"`     // 事件消息
+	Position    *Position              `json:"position"`    // 位置信息
+	Progress    float64                `json:"progress"`    // 进度
+	Data        map[string]interface{} `json:"data"`        // 附加数据
+}
+
+// DeviceService 设备服务接口
+type DeviceService interface {
+	GetDevicePosition(deviceID string) (*Position, error)
+	MoveDevice(deviceID string, target Position, speed float64) error
+	StopDevice(deviceID string) error
+	IsDeviceAvailable(deviceID string) (bool, error)
+	GetDeviceInfo(deviceID string) (map[string]interface{}, error)
+	GetDeviceStatus(deviceID string) (*DeviceStatusInfo, error)
+	GetAllDevicesStatus() ([]DeviceStatusInfo, error)
+}
+
+// NewPositionHandler 创建定位处理器
+func NewPositionHandler(logger types.Logger) *PositionHandler {
+	config := &PositionConfig{
+		MaxConcurrentTasks: 10,
+		DefaultTimeout:     300 * time.Second,
+		DefaultSpeed:       100.0,
+		DefaultPrecision:   0.1,
+		SafetyCheckEnabled: true,
+		CollisionDetection: true,
+	}
+
+	handler := &PositionHandler{
+		logger:      logger,
+		tasks:       make(map[string]*PositionTask),
+		activeTasks: make(map[string]*PositionTask),
+		config:      config,
+	}
+
+	// 启动任务监控器
+	go handler.taskMonitor()
+
+	return handler
+}
+
+// SetDeviceService 设置设备服务
+func (h *PositionHandler) SetDeviceService(deviceSvc DeviceService) {
+	h.deviceSvc = deviceSvc
+}
+
+// HandleMessage 处理定位消息
+func (h *PositionHandler) HandleMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	// 解析请求
+	var request WSRequest
+	if err := json.Unmarshal(msg.Data, &request); err != nil {
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "请求格式错误", err.Error()))
+		return
+	}
+
+	switch request.Action {
+	case "start":
+		h.handleStartPosition(conn, session, &request, msg.RequestID)
+	case "stop":
+		h.handleStopPosition(conn, session, &request, msg.RequestID)
+	case "pause":
+		h.handlePausePosition(conn, session, &request, msg.RequestID)
+	case "resume":
+		h.handleResumePosition(conn, session, &request, msg.RequestID)
+	case "status":
+		h.handleGetPositionStatus(conn, session, &request, msg.RequestID)
+	case "list":
+		h.handleListTasks(conn, session, &request, msg.RequestID)
+	case "subscribe":
+		h.handleSubscribeTask(conn, session, &request, msg.RequestID)
+	case "unsubscribe":
+		h.handleUnsubscribeTask(conn, session, &request, msg.RequestID)
+	default:
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "未知操作", ""))
+	}
+}
+
+// handleStartPosition 处理开始定位
+func (h *PositionHandler) handleStartPosition(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	// 解析定位请求
+	var posRequest PositionRequest
+	requestData, _ := json.Marshal(request.Params)
+	if err := json.Unmarshal(requestData, &posRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "定位请求格式错误", err.Error()))
+		return
+	}
+
+	// 验证请求
+	if err := h.validatePositionRequest(&posRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "请求验证失败", err.Error()))
+		return
+	}
+
+	// 检查设备可用性
+	if h.deviceSvc != nil {
+		available, err := h.deviceSvc.IsDeviceAvailable(posRequest.DeviceID)
+		if err != nil {
+			h.sendError(conn, requestID, CreateWSError(ErrorCodeDeviceOffline, "设备检查失败", err.Error()))
+			return
+		}
+		if !available {
+			h.sendError(conn, requestID, CreateWSError(ErrorCodeDeviceBusy, "设备不可用", "设备正在执行其他任务或离线"))
+			return
+		}
+	}
+
+	// 检查并发任务限制
+	h.mutex.RLock()
+	if len(h.activeTasks) >= h.config.MaxConcurrentTasks {
+		h.mutex.RUnlock()
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeTimeout, "系统繁忙", "定位任务数已达上限"))
+		return
+	}
+	h.mutex.RUnlock()
+
+	// 创建定位任务
+	task := &PositionTask{
+		TaskID:    GenerateRequestID(),
+		DeviceID:  posRequest.DeviceID,
+		Request:   &posRequest,
+		Status:    "pending",
+		Progress:  0.0,
+		StartTime: time.Now(),
+		Sessions:  []string{session.SessionID},
+		Timeline: []PositionEvent{
+			{
+				Timestamp: time.Now(),
+				EventType: "task_created",
+				Message:   "定位任务已创建",
+				Progress:  0.0,
+			},
+		},
+		Metadata: make(map[string]interface{}),
+	}
+
+	// 设置目标位置
+	task.TargetPos = Position{
+		X: posRequest.TargetX,
+		Y: posRequest.TargetY,
+		Z: posRequest.TargetZ,
+	}
+
+	// 获取当前位置
+	if h.deviceSvc != nil {
+		if currentPos, err := h.deviceSvc.GetDevicePosition(posRequest.DeviceID); err == nil {
+			task.CurrentPos = *currentPos
+		}
+	}
+
+	// 计算预计完成时间
+	duration := h.calculateMoveDuration(task.CurrentPos, task.TargetPos, posRequest.Speed)
+	task.ETA = time.Now().Add(duration)
+
+	// 保存任务
+	h.mutex.Lock()
+	h.tasks[task.TaskID] = task
+	h.activeTasks[task.TaskID] = task
+	h.mutex.Unlock()
+
+	// 启动定位任务
+	go h.executePositionTask(task)
+
+	// 返回任务信息
+	response := CreateWSResponse(requestID, MessageTypePosition, true, map[string]interface{}{
+		"taskId":     task.TaskID,
+		"deviceId":   task.DeviceID,
+		"status":     task.Status,
+		"startTime":  task.StartTime,
+		"eta":        task.ETA,
+		"targetPos":  task.TargetPos,
+		"currentPos": task.CurrentPos,
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("定位任务已启动", map[string]interface{}{
+		"task_id":   task.TaskID,
+		"device_id": task.DeviceID,
+		"session_id": session.SessionID,
+	})
+}
+
+// handleStopPosition 处理停止定位
+func (h *PositionHandler) handleStopPosition(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	taskID, ok := request.Params["taskId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少任务ID", ""))
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	task, exists := h.tasks[taskID]
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "任务不存在", ""))
+		return
+	}
+
+	// 停止设备移动
+	if task.Status == "executing" && h.deviceSvc != nil {
+		if err := h.deviceSvc.StopDevice(task.DeviceID); err != nil {
+			h.logger.Error("停止设备失败", map[string]interface{}{
+				"task_id":   taskID,
+				"device_id": task.DeviceID,
+				"error":     err.Error(),
+			})
+		}
+	}
+
+	// 更新任务状态
+	task.Status = "stopped"
+	now := time.Now()
+	task.EndTime = &now
+	task.Progress = 0.0
+
+	// 添加事件
+	task.Timeline = append(task.Timeline, PositionEvent{
+		Timestamp: now,
+		EventType: "task_stopped",
+		Message:   "任务被手动停止",
+		Progress:  task.Progress,
+	})
+
+	// 从活跃任务中移除
+	delete(h.activeTasks, taskID)
+
+	response := CreateWSResponse(requestID, MessageTypePosition, true, map[string]interface{}{
+		"taskId":   taskID,
+		"status":   task.Status,
+		"endTime":  task.EndTime,
+		"progress": task.Progress,
+	})
+
+	h.sendResponse(conn, response)
+
+	// 广播状态更新
+	h.broadcastTaskUpdate(task)
+}
+
+// handleGetPositionStatus 处理获取定位状态
+func (h *PositionHandler) handleGetPositionStatus(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	taskID, ok := request.Params["taskId"].(string)
+	if !ok {
+		// 如果没有指定任务ID，返回所有任务
+		h.handleListTasks(conn, session, request, requestID)
+		return
+	}
+
+	h.mutex.RLock()
+	task, exists := h.tasks[taskID]
+	h.mutex.RUnlock()
+
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "任务不存在", ""))
+		return
+	}
+
+	response := CreateWSResponse(requestID, MessageTypePositionStatus, true, task)
+	h.sendResponse(conn, response)
+}
+
+// handleListTasks 处理任务列表
+func (h *PositionHandler) handleListTasks(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.mutex.RLock()
+	defer h.mutex.RUnlock()
+
+	// 过滤参数
+	statusFilter, _ := request.Params["status"].(string)
+	deviceFilter, _ := request.Params["deviceId"].(string)
+
+	var tasks []*PositionTask
+	for _, task := range h.tasks {
+		// 状态过滤
+		if statusFilter != "" && task.Status != statusFilter {
+			continue
+		}
+
+		// 设备过滤
+		if deviceFilter != "" && task.DeviceID != deviceFilter {
+			continue
+		}
+
+		tasks = append(tasks, task)
+	}
+
+	response := CreateWSResponse(requestID, MessageTypePosition, true, map[string]interface{}{
+		"tasks": tasks,
+		"total": len(tasks),
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// executePositionTask 执行定位任务
+func (h *PositionHandler) executePositionTask(task *PositionTask) {
+	defer func() {
+		h.mutex.Lock()
+		delete(h.activeTasks, task.TaskID)
+		h.mutex.Unlock()
+	}()
+
+	// 更新状态为执行中
+	h.mutex.Lock()
+	task.Status = "executing"
+	h.mutex.Unlock()
+
+	h.broadcastTaskUpdate(task)
+
+	// 模拟定位过程
+	h.simulatePositionMovement(task)
+
+	// 检查最终状态
+	h.mutex.Lock()
+	if task.Status == "executing" {
+		task.Status = "completed"
+		task.Progress = 100.0
+		now := time.Now()
+		task.EndTime = &now
+
+		task.Timeline = append(task.Timeline, PositionEvent{
+			Timestamp: now,
+			EventType: "task_completed",
+			Message:   "定位任务完成",
+			Progress:  100.0,
+			Position:  &task.TargetPos,
+		})
+	}
+	h.mutex.Unlock()
+
+	// 广播最终状态
+	h.broadcastTaskUpdate(task)
+
+	h.logger.Info("定位任务完成", map[string]interface{}{
+		"task_id":   task.TaskID,
+		"device_id": task.DeviceID,
+		"status":    task.Status,
+	})
+}
+
+// simulatePositionMovement 模拟定位移动
+func (h *PositionHandler) simulatePositionMovement(task *PositionTask) {
+	steps := 100
+	interval := task.Request.Timeout * time.Second / time.Duration(steps)
+
+	for i := 1; i <= steps; i++ {
+		h.mutex.RLock()
+		if task.Status != "executing" {
+			h.mutex.RUnlock()
+			break
+		}
+
+		// 计算当前位置
+		progress := float64(i) / float64(steps)
+		task.Progress = progress * 100
+
+		task.CurrentPos.X = task.CurrentPos.X + (task.TargetPos.X-task.CurrentPos.X)*progress/steps
+		task.CurrentPos.Y = task.CurrentPos.Y + (task.TargetPos.Y-task.CurrentPos.Y)*progress/steps
+		task.CurrentPos.Z = task.CurrentPos.Z + (task.TargetPos.Z-task.CurrentPos.Z)*progress/steps
+		h.mutex.RUnlock()
+
+		// 每10步发送一次更新
+		if i%10 == 0 {
+			h.broadcastTaskUpdate(task)
+		}
+
+		time.Sleep(interval)
+	}
+
+	// 确保最终位置正确
+	h.mutex.Lock()
+	task.CurrentPos = task.TargetPos
+	h.mutex.Unlock()
+}
+
+// broadcastTaskUpdate 广播任务更新
+func (h *PositionHandler) broadcastTaskUpdate(task *PositionTask) {
+	// 构造更新消息
+	update := CreateWSMessage(MessageTypePositionStatus, map[string]interface{}{
+		"taskId":      task.TaskID,
+		"deviceId":    task.DeviceID,
+		"status":      task.Status,
+		"progress":    task.Progress,
+		"currentPos":  task.CurrentPos,
+		"targetPos":   task.TargetPos,
+		"timestamp":   time.Now().Unix(),
+	})
+
+	// 这里应该通过Hub发送给订阅的客户端
+	// 暂时通过日志记录
+	h.logger.Debug("定位任务更新", map[string]interface{}{
+		"task_id":  task.TaskID,
+		"progress": task.Progress,
+		"status":   task.Status,
+	})
+}
+
+// validatePositionRequest 验证定位请求
+func (h *PositionHandler) validatePositionRequest(request *PositionRequest) error {
+	if request.DeviceID == "" {
+		return fmt.Errorf("设备ID不能为空")
+	}
+
+	if request.Timeout <= 0 {
+		request.Timeout = int(h.config.DefaultTimeout.Seconds())
+	}
+
+	if request.Speed <= 0 {
+		request.Speed = h.config.DefaultSpeed
+	}
+
+	if request.Precision <= 0 {
+		request.Precision = h.config.DefaultPrecision
+	}
+
+	return nil
+}
+
+// calculateMoveDuration 计算移动时间
+func (h *PositionHandler) calculateMoveDuration(current, target Position, speed float64) time.Duration {
+	distance := math.Sqrt(
+		math.Pow(target.X-current.X, 2) +
+			math.Pow(target.Y-current.Y, 2) +
+			math.Pow(target.Z-current.Z, 2))
+
+	if distance <= 0 {
+		return time.Second
+	}
+
+	duration := distance / speed
+	return time.Duration(duration) * time.Second
+}
+
+// taskMonitor 任务监控器
+func (h *PositionHandler) taskMonitor() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.checkTaskTimeouts()
+	}
+}
+
+// checkTaskTimeouts 检查任务超时
+func (h *PositionHandler) checkTaskTimeouts() {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	now := time.Now()
+	for _, task := range h.activeTasks {
+		if now.Sub(task.StartTime) > time.Duration(task.Request.Timeout)*time.Second {
+			// 任务超时
+			task.Status = "timeout"
+			task.EndTime = &now
+			task.Error = CreateWSError(ErrorCodeTimeout, "任务超时", "定位执行超过设定时间")
+
+			task.Timeline = append(task.Timeline, PositionEvent{
+				Timestamp: now,
+				EventType: "task_timeout",
+				Message:   "任务执行超时",
+				Progress:  task.Progress,
+			})
+
+			// 停止设备
+			if h.deviceSvc != nil {
+				h.deviceSvc.StopDevice(task.DeviceID)
+			}
+
+			h.broadcastTaskUpdate(task)
+
+			h.logger.Warn("定位任务超时", map[string]interface{}{
+				"task_id":   task.TaskID,
+				"device_id": task.DeviceID,
+				"duration":  now.Sub(task.StartTime).String(),
+			})
+		}
+	}
+}
+
+// 辅助方法
+func (h *PositionHandler) sendResponse(conn *websocket.Conn, response *WSResponse) {
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(response); err != nil {
+		h.logger.Error("发送响应失败", map[string]interface{}{
+			"error":      err.Error(),
+			"request_id": response.RequestID,
+		})
+	}
+}
+
+func (h *PositionHandler) sendError(conn *websocket.Conn, requestID string, wsError *WSError) {
+	response := CreateWSResponse(requestID, MessageTypeError, false, wsError)
+	h.sendResponse(conn, response)
+}
+
+// 占位方法，稍后实现
+func (h *PositionHandler) handlePausePosition(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}
+
+func (h *PositionHandler) handleResumePosition(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}
+
+func (h *PositionHandler) handleSubscribeTask(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}
+
+func (h *PositionHandler) handleUnsubscribeTask(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "功能暂未实现", ""))
+}

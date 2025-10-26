@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"go-backend/internal/infrastructure/cache"
 	"go-backend/internal/infrastructure/database"
 	"go-backend/internal/infrastructure/external"
 	"go-backend/internal/infrastructure/logging"
@@ -14,11 +13,10 @@ import (
 
 // HealthService 健康检查服务
 type HealthService struct {
-	db           *database.Database
-	cacheManager *cache.CacheManager
-	plcManager   *external.PLCManager
-	wmsManager   *external.WMSManager
-	logger       logging.Logger
+	db         *database.Database
+	plcManager *external.PLCManager
+	wmsManager *external.WMSManager
+	logger     logging.Logger
 }
 
 // HealthStatus 健康状态
@@ -52,17 +50,15 @@ type SystemHealth struct {
 // NewHealthService 创建健康检查服务
 func NewHealthService(
 	db *database.Database,
-	cacheManager *cache.CacheManager,
 	plcManager *external.PLCManager,
 	wmsManager *external.WMSManager,
 	logger logging.Logger,
 ) *HealthService {
 	return &HealthService{
-		db:           db,
-		cacheManager: cacheManager,
-		plcManager:   plcManager,
-		wmsManager:   wmsManager,
-		logger:       logger,
+		db:         db,
+		plcManager: plcManager,
+		wmsManager: wmsManager,
+		logger:     logger,
 	}
 }
 

@@ -1,0 +1,686 @@
+package websocket
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"go-backend/internal/shared/types"
+	"github.com/gorilla/websocket"
+)
+
+// HealthCheckHandler 健康检查处理器
+type HealthCheckHandler struct {
+	logger       types.Logger
+	checkers     map[string]types.HealthChecker
+	checkHistory map[string][]HealthCheckResponse
+	mutex        sync.RWMutex
+	config       *HealthConfig
+	sessions     map[string]*HealthSession
+}
+
+// HealthConfig 健康检查配置
+type HealthConfig struct {
+	DefaultInterval    time.Duration `json:"defaultInterval"`    // 默认检查间隔
+	CheckTimeout       time.Duration `json:"checkTimeout"`       // 检查超时时间
+	MaxHistoryRecords  int           `json:"maxHistoryRecords"`  // 最大历史记录数
+	ConcurrentChecks   int           `json:"concurrentChecks"`   // 并发检查数
+	RetryAttempts      int           `json:"retryAttempts"`      // 重试次数
+	RetryInterval      time.Duration `json:"retryInterval"`      // 重试间隔
+	EnableDetailedLogs bool          `json:"enableDetailedLogs"` // 是否启用详细日志
+}
+
+// HealthSession 健康检查会话
+type HealthSession struct {
+	SessionID     string                 `json:"sessionId"`     // 会话ID
+	ClientID      string                 `json:"clientId"`      // 客户端ID
+	Request       *HealthCheckRequest    `json:"request"`       // 检查请求
+	IsRunning     bool                   `json:"isRunning"`     // 是否运行中
+	LastCheck     time.Time              `json:"lastCheck"`     // 最后检查时间
+	CheckResults  map[string]ComponentHealth `json:"checkResults"` // 检查结果
+	CreatedAt     time.Time              `json:"createdAt"`     // 创建时间
+	Metadata      map[string]interface{} `json:"metadata"`      // 元数据
+}
+
+// BuiltInHealthChecker 内置健康检查器
+type BuiltInHealthChecker struct {
+	name     string
+	checker  func(ctx context.Context) types.HealthResult
+	timeout  time.Duration
+}
+
+// NewHealthCheckHandler 创建健康检查处理器
+func NewHealthCheckHandler(logger types.Logger) *HealthCheckHandler {
+	config := &HealthConfig{
+		DefaultInterval:    60 * time.Second,
+		CheckTimeout:       30 * time.Second,
+		MaxHistoryRecords:  1000,
+		ConcurrentChecks:   10,
+		RetryAttempts:      3,
+		RetryInterval:      5 * time.Second,
+		EnableDetailedLogs: true,
+	}
+
+	handler := &HealthCheckHandler{
+		logger:       logger,
+		checkers:     make(map[string]types.HealthChecker),
+		checkHistory: make(map[string][]HealthCheckResponse),
+		config:       config,
+		sessions:     make(map[string]*HealthSession),
+	}
+
+	// 注册内置健康检查器
+	handler.registerBuiltInCheckers()
+
+	// 启动清理器
+	go handler.historyCleaner()
+
+	return handler
+}
+
+// RegisterChecker 注册健康检查器
+func (h *HealthCheckHandler) RegisterChecker(name string, checker types.HealthChecker) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+	h.checkers[name] = checker
+
+	h.logger.Info("健康检查器已注册", map[string]interface{}{
+		"checker_name": name,
+	})
+}
+
+// HandleMessage 处理健康检查消息
+func (h *HealthCheckHandler) HandleMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	// 解析请求
+	var request WSRequest
+	if err := json.Unmarshal(msg.Data, &request); err != nil {
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "请求格式错误", err.Error()))
+		return
+	}
+
+	switch request.Action {
+	case "check":
+		h.handleHealthCheck(conn, session, &request, msg.RequestID)
+	case "start_monitoring":
+		h.handleStartMonitoring(conn, session, &request, msg.RequestID)
+	case "stop_monitoring":
+		h.handleStopMonitoring(conn, session, &request, msg.RequestID)
+	case "list_checkers":
+		h.handleListCheckers(conn, session, &request, msg.RequestID)
+	case "history":
+		h.handleGetHistory(conn, session, &request, msg.RequestID)
+	default:
+		h.sendError(conn, msg.RequestID, CreateWSError(ErrorCodeInvalidRequest, "未知操作", ""))
+	}
+}
+
+// handleHealthCheck 处理健康检查
+func (h *HealthCheckHandler) handleHealthCheck(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	// 解析健康检查请求
+	var healthRequest HealthCheckRequest
+	requestData, _ := json.Marshal(request.Params)
+	if err := json.Unmarshal(requestData, &healthRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "健康检查请求格式错误", err.Error()))
+		return
+	}
+
+	// 验证请求
+	if err := h.validateHealthRequest(&healthRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "请求验证失败", err.Error()))
+		return
+	}
+
+	// 执行健康检查
+	response := h.performHealthCheck(&healthRequest)
+	if response == nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeHealthCheckFailed, "健康检查失败", "无法执行健康检查"))
+		return
+	}
+
+	// 保存历史记录
+	h.saveCheckHistory(&healthRequest, response)
+
+	// 发送响应
+	wsResponse := CreateWSResponse(requestID, MessageTypeHealthResult, true, response)
+	h.sendResponse(conn, wsResponse)
+
+	h.logger.Info("健康检查已完成", map[string]interface{}{
+		"check_id":  response.CheckID,
+		"overall":   response.Overall,
+		"client_id": session.ClientID,
+	})
+}
+
+// handleStartMonitoring 处理开始监控
+func (h *HealthCheckHandler) handleStartMonitoring(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	// 解析监控请求
+	var healthRequest HealthCheckRequest
+	requestData, _ := json.Marshal(request.Params)
+	if err := json.Unmarshal(requestData, &healthRequest); err != nil {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "监控请求格式错误", err.Error()))
+		return
+	}
+
+	// 生成会话ID
+	healthSessionID := GenerateRequestID()
+
+	// 创建健康检查会话
+	healthSession := &HealthSession{
+		SessionID:    healthSessionID,
+		ClientID:     session.ClientID,
+		Request:      &healthRequest,
+		IsRunning:    true,
+		LastCheck:    time.Now(),
+		CheckResults: make(map[string]ComponentHealth),
+		CreatedAt:    time.Now(),
+		Metadata:     make(map[string]interface{}),
+	}
+
+	// 保存会话
+	h.mutex.Lock()
+	h.sessions[healthSessionID] = healthSession
+	h.mutex.Unlock()
+
+	// 启动监控
+	go h.startHealthMonitoring(healthSession)
+
+	// 返回成功响应
+	response := CreateWSResponse(requestID, MessageTypeHealthResult, true, map[string]interface{}{
+		"sessionId":     healthSessionID,
+		"checkType":     healthRequest.CheckType,
+		"interval":      healthRequest.Interval,
+		"components":    healthRequest.Components,
+		"monitoring":    true,
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("健康监控已启动", map[string]interface{}{
+		"session_id":  healthSessionID,
+		"client_id":   session.ClientID,
+		"check_type":  healthRequest.CheckType,
+		"interval":    healthRequest.Interval,
+	})
+}
+
+// handleStopMonitoring 处理停止监控
+func (h *HealthCheckHandler) handleStopMonitoring(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	sessionID, ok := request.Params["sessionId"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少会话ID", ""))
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	healthSession, exists := h.sessions[sessionID]
+	if !exists {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeNotFound, "监控会话不存在", ""))
+		return
+	}
+
+	// 停止监控
+	healthSession.IsRunning = false
+
+	response := CreateWSResponse(requestID, MessageTypeHealthResult, true, map[string]interface{}{
+		"sessionId": sessionID,
+		"status":    "stopped",
+		"duration":  time.Since(healthSession.CreatedAt).String(),
+	})
+
+	h.sendResponse(conn, response)
+
+	h.logger.Info("健康监控已停止", map[string]interface{}{
+		"session_id": sessionID,
+		"client_id":  session.ClientID,
+		"duration":   time.Since(healthSession.CreatedAt).String(),
+	})
+}
+
+// handleListCheckers 处理列出检查器
+func (h *HealthCheckHandler) handleListCheckers(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	h.mutex.RLock()
+	checkers := make(map[string]interface{})
+	for name, checker := range h.checkers {
+		checkers[name] = map[string]interface{}{
+			"name": checker.Name(),
+			"type": "registered",
+		}
+	}
+	h.mutex.RUnlock()
+
+	response := CreateWSResponse(requestID, MessageTypeHealthResult, true, map[string]interface{}{
+		"checkers": checkers,
+		"total":    len(checkers),
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// handleGetHistory 处理获取历史记录
+func (h *HealthCheckHandler) handleGetHistory(conn *websocket.Conn, session *EnhancedSession, request *WSRequest, requestID string) {
+	checkerName, ok := request.Params["checker"].(string)
+	if !ok {
+		h.sendError(conn, requestID, CreateWSError(ErrorCodeInvalidRequest, "缺少检查器名称", ""))
+		return
+	}
+
+	limit, _ := request.Params["limit"].(float64)
+	if limit <= 0 {
+		limit = 100
+	}
+
+	h.mutex.RLock()
+	history := h.checkHistory[checkerName]
+	if len(history) > int(limit) {
+		history = history[len(history)-int(limit):]
+	}
+	h.mutex.RUnlock()
+
+	response := CreateWSResponse(requestID, MessageTypeHealthResult, true, map[string]interface{}{
+		"checker": checkerName,
+		"history": history,
+		"total":   len(h.checkHistory[checkerName]),
+		"limit":   int(limit),
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// performHealthCheck 执行健康检查
+func (h *HealthCheckHandler) performHealthCheck(request *HealthCheckRequest) *HealthCheckResponse {
+	checkID := GenerateRequestID()
+	response := &HealthCheckResponse{
+		CheckID:      checkID,
+		Overall:      "healthy",
+		Timestamp:    time.Now(),
+		Components:   make(map[string]ComponentHealth),
+		Summary:      HealthSummary{},
+		Recommendations: []string{},
+	}
+
+	// 确定要检查的组件
+	var components []string
+	if len(request.Components) > 0 {
+		components = request.Components
+	} else {
+		// 检查所有组件
+		h.mutex.RLock()
+		for name := range h.checkers {
+			components = append(components, name)
+		}
+		h.mutex.RUnlock()
+	}
+
+	// 执行检查
+	healthyCount := 0
+	warningCount := 0
+	criticalCount := 0
+	unknownCount := 0
+
+	for _, componentName := range components {
+		componentHealth := h.checkComponent(componentName, request)
+		response.Components[componentName] = componentHealth
+
+		switch componentHealth.Status {
+		case "healthy":
+			healthyCount++
+		case "warning":
+			warningCount++
+		case "critical":
+			criticalCount++
+		default:
+			unknownCount++
+		}
+	}
+
+	// 更新摘要
+	response.Summary = HealthSummary{
+		Healthy:  healthyCount,
+		Warning:  warningCount,
+		Critical: criticalCount,
+		Unknown:  unknownCount,
+	}
+
+	// 确定总体状态
+	if criticalCount > 0 {
+		response.Overall = "critical"
+	} else if warningCount > 0 {
+		response.Overall = "warning"
+	} else if healthyCount > 0 {
+		response.Overall = "healthy"
+	} else {
+		response.Overall = "unknown"
+	}
+
+	// 生成建议
+	response.Recommendations = h.generateRecommendations(response.Components)
+
+	return response
+}
+
+// checkComponent 检查单个组件
+func (h *HealthCheckHandler) checkComponent(componentName string, request *HealthCheckRequest) ComponentHealth {
+	startTime := time.Now()
+
+	h.mutex.RLock()
+	checker, exists := h.checkers[componentName]
+	h.mutex.RUnlock()
+
+	componentHealth := ComponentHealth{
+		Name:      componentName,
+		Status:    "unknown",
+		Response:  int64(time.Since(startTime).Milliseconds()),
+		Details:   make(map[string]interface{}),
+		LastCheck: startTime,
+	}
+
+	if !exists {
+		componentHealth.Status = "unknown"
+		componentHealth.Details["error"] = "健康检查器不存在"
+		return componentHealth
+	}
+
+	// 执行检查，带重试机制
+	var result types.HealthResult
+	var err error
+
+	for attempt := 0; attempt <= h.config.RetryAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(h.config.RetryInterval)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), h.config.CheckTimeout)
+		result = checker.Check(ctx)
+		cancel()
+
+		if result.Status != "fail" || attempt == h.config.RetryAttempts {
+			break
+		}
+
+		if h.config.EnableDetailedLogs {
+			h.logger.Warn("健康检查重试", map[string]interface{}{
+				"component": componentName,
+				"attempt":   attempt + 1,
+				"max_attempts": h.config.RetryAttempts + 1,
+			})
+		}
+	}
+
+	// 更新组件健康状态
+	componentHealth.Status = result.Status
+	componentHealth.Details = result.Details
+	componentHealth.Response = int64(time.Since(startTime).Milliseconds())
+
+	return componentHealth
+}
+
+// startHealthMonitoring 启动健康监控
+func (h *HealthCheckHandler) startHealthMonitoring(session *HealthSession) {
+	interval := time.Duration(session.Request.Interval) * time.Second
+	if interval <= 0 {
+		interval = h.config.DefaultInterval
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			if !session.IsRunning {
+				return
+			}
+
+			// 执行健康检查
+			response := h.performHealthCheck(session.Request)
+			if response != nil {
+				session.LastCheck = time.Now()
+				session.CheckResults = response.Components
+
+				// 这里应该通过WebSocket发送给客户端
+				// 暂时通过日志记录
+				h.logger.Debug("健康监控数据已收集", map[string]interface{}{
+					"session_id": session.SessionID,
+					"overall":    response.Overall,
+					"timestamp":  response.Timestamp,
+				})
+
+				// 如果发现严重问题，立即通知
+				if response.Overall == "critical" {
+					h.handleCriticalHealthIssue(session, response)
+				}
+			}
+		}
+	}
+}
+
+// handleCriticalHealthIssue 处理严重健康问题
+func (h *HealthCheckHandler) handleCriticalHealthIssue(session *HealthSession, response *HealthCheckResponse) {
+	h.logger.Error("检测到严重健康问题", map[string]interface{}{
+		"session_id": session.SessionID,
+		"check_id":   response.CheckID,
+		"timestamp":  response.Timestamp,
+	})
+
+	// 这里可以集成告警系统
+	// 发送邮件、短信、钉钉等通知
+}
+
+// generateRecommendations 生成建议
+func (h *HealthCheckHandler) generateRecommendations(components map[string]ComponentHealth) []string {
+	recommendations := []string{}
+
+	for name, component := range components {
+		switch component.Status {
+		case "warning":
+			recommendations = append(recommendations, fmt.Sprintf("组件 %s 状态警告，建议检查资源使用情况", name))
+		case "critical":
+			recommendations = append(recommendations, fmt.Sprintf("组件 %s 状态严重，建议立即处理", name))
+		case "unknown":
+			recommendations = append(recommendations, fmt.Sprintf("组件 %s 状态未知，建议检查配置", name))
+		}
+
+		// 检查响应时间
+		if component.Response > 5000 { // 5秒
+			recommendations = append(recommendations, fmt.Sprintf("组件 %s 响应时间过长 (%dms)，建议优化", name, component.Response))
+		}
+	}
+
+	if len(recommendations) == 0 {
+		recommendations = append(recommendations, "所有组件运行正常")
+	}
+
+	return recommendations
+}
+
+// saveCheckHistory 保存检查历史
+func (h *HealthCheckHandler) saveCheckHistory(request *HealthCheckRequest, response *HealthCheckResponse) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	// 为每个组件保存历史
+	for componentName := range response.Components {
+		if _, exists := h.checkHistory[componentName]; !exists {
+			h.checkHistory[componentName] = []HealthCheckResponse{}
+		}
+
+		h.checkHistory[componentName] = append(h.checkHistory[componentName], *response)
+
+		// 限制历史记录数量
+		if len(h.checkHistory[componentName]) > h.config.MaxHistoryRecords {
+			h.checkHistory[componentName] = h.checkHistory[componentName][1:]
+		}
+	}
+}
+
+// validateHealthRequest 验证健康检查请求
+func (h *HealthCheckHandler) validateHealthRequest(request *HealthCheckRequest) error {
+	if request.CheckType == "" {
+		request.CheckType = "basic"
+	}
+
+	if request.Interval <= 0 {
+		request.Interval = int(h.config.DefaultInterval.Seconds())
+	}
+
+	return nil
+}
+
+// registerBuiltInCheckers 注册内置检查器
+func (h *HealthCheckHandler) registerBuiltInCheckers() {
+	// 数据库健康检查
+	h.RegisterChecker("database", &BuiltInHealthChecker{
+		name: "database",
+		checker: func(ctx context.Context) types.HealthResult {
+			// 模拟数据库健康检查
+			return types.HealthResult{
+				Status:  "pass",
+				Message: "数据库连接正常",
+				Details: map[string]interface{}{
+					"connections": 5,
+					"max_connections": 100,
+					"response_time": "12ms",
+				},
+			}
+		},
+		timeout: 10 * time.Second,
+	})
+
+	// Redis健康检查
+	h.RegisterChecker("redis", &BuiltInHealthChecker{
+		name: "redis",
+		checker: func(ctx context.Context) types.HealthResult {
+			// 模拟Redis健康检查
+			return types.HealthResult{
+				Status:  "pass",
+				Message: "Redis连接正常",
+				Details: map[string]interface{}{
+					"memory_usage": "45MB",
+					"connected_clients": 3,
+					"response_time": "5ms",
+				},
+			}
+		},
+		timeout: 5 * time.Second,
+	})
+
+	// PLC健康检查
+	h.RegisterChecker("plc", &BuiltInHealthChecker{
+		name: "plc",
+		checker: func(ctx context.Context) types.HealthResult {
+			// 模拟PLC健康检查
+			return types.HealthResult{
+				Status:  "pass",
+				Message: "PLC连接正常",
+				Details: map[string]interface{}{
+					"connection_status": "online",
+					"last_communication": time.Now().Format(time.RFC3339),
+					"response_time": "25ms",
+				},
+			}
+		},
+		timeout: 15 * time.Second,
+	})
+
+	// HTTP服务健康检查
+	h.RegisterChecker("http_service", &BuiltInHealthChecker{
+		name: "http_service",
+		checker: func(ctx context.Context) types.HealthResult {
+			// 模拟HTTP服务健康检查
+			return types.HealthResult{
+				Status:  "pass",
+				Message: "HTTP服务正常",
+				Details: map[string]interface{}{
+					"status_code": 200,
+					"response_time": "8ms",
+					"uptime": "24h30m15s",
+				},
+			}
+		},
+		timeout: 5 * time.Second,
+	})
+
+	// 磁盘空间健康检查
+	h.RegisterChecker("disk_space", &BuiltInHealthChecker{
+		name: "disk_space",
+		checker: func(ctx context.Context) types.HealthResult {
+			// 模拟磁盘空间检查
+			usage := 67.8
+			status := "pass"
+			if usage > 90 {
+				status = "fail"
+			} else if usage > 80 {
+				status = "warn"
+			}
+
+			return types.HealthResult{
+				Status:  status,
+				Message: fmt.Sprintf("磁盘使用率: %.1f%%", usage),
+				Details: map[string]interface{}{
+					"usage_percent": usage,
+					"free_space": "125GB",
+					"total_space": "500GB",
+				},
+			}
+		},
+		timeout: 2 * time.Second,
+	})
+}
+
+// Name 实现HealthChecker接口
+func (c *BuiltInHealthChecker) Name() string {
+	return c.name
+}
+
+// Check 实现HealthChecker接口
+func (c *BuiltInHealthChecker) Check(ctx context.Context) types.HealthResult {
+	return c.checker(ctx)
+}
+
+// historyCleaner 历史记录清理器
+func (h *HealthCheckHandler) historyCleaner() {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.cleanOldHistory()
+	}
+}
+
+// cleanOldHistory 清理旧历史记录
+func (h *HealthCheckHandler) cleanOldHistory() {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	cutoff := time.Now().Add(-24 * time.Hour) // 保留24小时内的记录
+
+	for componentName, history := range h.checkHistory {
+		var filtered []HealthCheckResponse
+		for _, record := range history {
+			if record.Timestamp.After(cutoff) {
+				filtered = append(filtered, record)
+			}
+		}
+		h.checkHistory[componentName] = filtered
+	}
+}
+
+// 辅助方法
+func (h *HealthCheckHandler) sendResponse(conn *websocket.Conn, response *WSResponse) {
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(response); err != nil {
+		h.logger.Error("发送响应失败", map[string]interface{}{
+			"error":      err.Error(),
+			"request_id": response.RequestID,
+		})
+	}
+}
+
+func (h *HealthCheckHandler) sendError(conn *websocket.Conn, requestID string, wsError *WSError) {
+	response := CreateWSResponse(requestID, MessageTypeError, false, wsError)
+	h.sendResponse(conn, response)
+}

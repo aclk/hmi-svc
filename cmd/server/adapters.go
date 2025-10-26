@@ -81,3 +81,4 @@ func (e *SimpleEventBus) Unsubscribe(event string, handler types.EventHandler) e
 	// 简化实现
 	return nil
 }
+

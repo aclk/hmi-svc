@@ -1,0 +1,547 @@
+package logging
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/elastic/go-elasticsearch/v8"
+	"github.com/elastic/go-elasticsearch/v8/esapi"
+)
+
+// ELKConfig ELK配置
+type ELKConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	Host        string `yaml:"host"`
+	Port        int    `yaml:"port"`
+	Index       string `yaml:"index"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+	APIKey      string `yaml:"api_key"`
+	Certificate string `yaml:"certificate"`
+	Insecure    bool   `yaml:"insecure"`
+	Timeout     int    `yaml:"timeout"`
+	Retry       int    `yaml:"retry"`
+}
+
+// ELKShipper ELK日志传输器
+type ELKShipper struct {
+	client      *elasticsearch.Client
+	config      *ELKConfig
+	index       string
+	buffer      []LogEntry
+	bufferSize  int
+	flushTicker *time.Ticker
+	mu          sync.Mutex
+	done        chan bool
+}
+
+// NewELKShipper 创建ELK传输器
+func NewELKShipper(config *ELKConfig) (*ELKShipper, error) {
+	if !config.Enabled {
+		return nil, nil
+	}
+
+	// 创建Elasticsearch客户端
+	cfg := elasticsearch.Config{
+		Addresses: []string{
+			fmt.Sprintf("http://%s:%d", config.Host, config.Port),
+		},
+		Username:  config.Username,
+		Password:  config.Password,
+		APIKey:    config.APIKey,
+		Transport: &http.Transport{
+			TLSClientConfig: TLSClientConfig{
+				InsecureSkipVerify: config.Insecure,
+			},
+		},
+		RetryOnStatus: []int{502, 503, 504, 429},
+		RetryBackoff: func(i int) time.Duration {
+			return time.Duration(i) * 100 * time.Millisecond
+		},
+		MaxRetries: config.Retry,
+	}
+
+	if config.Timeout > 0 {
+		cfg.Timeout = time.Duration(config.Timeout) * time.Second
+	}
+
+	client, err := elasticsearch.NewClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
+	}
+
+	// 测试连接
+	res, err := client.Info()
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to Elasticsearch: %w", err)
+	}
+	res.Body.Close()
+
+	// 创建索引模板
+	if err := createIndexTemplate(client, config.Index); err != nil {
+		return nil, fmt.Errorf("failed to create index template: %w", err)
+	}
+
+	shipper := &ELKShipper{
+		client:     client,
+		config:     config,
+		index:      config.Index,
+		buffer:     make([]LogEntry, 0, 100),
+		bufferSize: 100,
+		done:       make(chan bool),
+	}
+
+	// 启动定期刷新
+	shipper.flushTicker = time.NewTicker(5 * time.Second)
+	go shipper.flushLoop()
+
+	return shipper, nil
+}
+
+// Ship 发送日志条目
+func (es *ELKShipper) Ship(entry LogEntry) error {
+	if !es.config.Enabled {
+		return nil
+	}
+
+	es.mu.Lock()
+	defer es.mu.Unlock()
+
+	es.buffer = append(es.buffer, entry)
+
+	// 如果缓冲区满了，立即刷新
+	if len(es.buffer) >= es.bufferSize {
+		return es.flush()
+	}
+
+	return nil
+}
+
+// ShipBatch 批量发送日志
+func (es *ELKShipper) ShipBatch(entries []LogEntry) error {
+	if !es.config.Enabled {
+		return nil
+	}
+
+	es.mu.Lock()
+	defer es.mu.Unlock()
+
+	es.buffer = append(es.buffer, entries...)
+
+	if len(es.buffer) >= es.bufferSize {
+		return es.flush()
+	}
+
+	return nil
+}
+
+// flushLoop 刷新循环
+func (es *ELKShipper) flushLoop() {
+	for {
+		select {
+		case <-es.flushTicker.C:
+			es.mu.Lock()
+			_ = es.flush()
+			es.mu.Unlock()
+		case <-es.done:
+			return
+		}
+	}
+}
+
+// flush 刷新缓冲区
+func (es *ELKShipper) flush() error {
+	if len(es.buffer) == 0 {
+		return nil
+	}
+
+	var buf bytes.Buffer
+
+	// 构建批量请求
+	for _, entry := range es.buffer {
+		// 创建索引操作
+		indexOp := map[string]interface{}{
+			"index": map[string]interface{}{
+				"_index": getIndexName(es.index, entry.Timestamp),
+			},
+		}
+
+		indexOpJSON, _ := json.Marshal(indexOp)
+		buf.Write(indexOpJSON)
+		buf.WriteByte('\n')
+
+		// 添加文档
+		entryJSON, _ := json.Marshal(entry)
+		buf.Write(entryJSON)
+		buf.WriteByte('\n')
+	}
+
+	// 执行批量请求
+	req := esapi.BulkRequest{
+		Body:    &buf,
+		Refresh: "false",
+	}
+
+	res, err := req.Do(context.Background(), es.client)
+	if err != nil {
+		return fmt.Errorf("failed to execute bulk request: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.IsError() {
+		return fmt.Errorf("bulk request failed: %s", res.Status())
+	}
+
+	// 清空缓冲区
+	es.buffer = es.buffer[:0]
+
+	return nil
+}
+
+// Close 关闭传输器
+func (es *ELKShipper) Close() error {
+	if !es.config.Enabled {
+		return nil
+	}
+
+	close(es.done)
+	es.flushTicker.Stop()
+
+	// 最后一次刷新
+	es.mu.Lock()
+	err := es.flush()
+	es.mu.Unlock()
+
+	return err
+}
+
+// getIndexName 获取索引名称
+func getIndexName(base string, t time.Time) string {
+	return fmt.Sprintf("%s-%s", base, t.Format("2006.01.02"))
+}
+
+// createIndexTemplate 创建索引模板
+func createIndexTemplate(client *elasticsearch.Client, index string) error {
+	template := map[string]interface{}{
+		"index_patterns": []string{index + "-*"},
+		"template": map[string]interface{}{
+			"mappings": map[string]interface{}{
+				"properties": map[string]interface{}{
+					"timestamp": map[string]interface{}{
+						"type": "date",
+					},
+					"level": map[string]interface{}{
+						"type": "keyword",
+					},
+					"message": map[string]interface{}{
+						"type": "text",
+						"analyzer": "standard",
+					},
+					"logger": map[string]interface{}{
+						"type": "keyword",
+					},
+					"caller": map[string]interface{}{
+						"type": "keyword",
+					},
+					"function": map[string]interface{}{
+						"type": "keyword",
+					},
+					"fields": map[string]interface{}{
+						"type": "object",
+						"dynamic": true,
+					},
+					"request_id": map[string]interface{}{
+						"type": "keyword",
+					},
+					"correlation_id": map[string]interface{}{
+						"type": "keyword",
+					},
+					"user_id": map[string]interface{}{
+						"type": "keyword",
+					},
+					"trace_id": map[string]interface{}{
+						"type": "keyword",
+					},
+					"duration": map[string]interface{}{
+						"type": "keyword",
+					},
+					"error": map[string]interface{}{
+						"type": "text",
+						"analyzer": "standard",
+					},
+				},
+			},
+		},
+	}
+
+	templateJSON, _ := json.Marshal(template)
+
+	req := esapi.IndicesPutIndexTemplateRequest{
+		Name: index + "-template",
+		Body: bytes.NewReader(templateJSON),
+	}
+
+	res, err := req.Do(context.Background(), client)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	if res.IsError() {
+		return fmt.Errorf("failed to create index template: %s", res.Status())
+	}
+
+	return nil
+}
+
+// LogstashConfig Logstash配置
+type LogstashConfig struct {
+	Enabled  bool     `yaml:"enabled"`
+	Hosts    []string `yaml:"hosts"`
+	Index    string   `yaml:"index"`
+	Username string   `yaml:"username"`
+	Password string   `yaml:"password"`
+	Timeout  int      `yaml:"timeout"`
+}
+
+// LogstashShipper Logstash传输器
+type LogstashShipper struct {
+	config *LogstashConfig
+	client *http.Client
+}
+
+// NewLogstashShipper 创建Logstash传输器
+func NewLogstashShipper(config *LogstashConfig) (*LogstashShipper, error) {
+	if !config.Enabled {
+		return nil, nil
+	}
+
+	timeout := 30 * time.Second
+	if config.Timeout > 0 {
+		timeout = time.Duration(config.Timeout) * time.Second
+	}
+
+	return &LogstashShipper{
+		config: config,
+		client: &http.Client{
+			Timeout: timeout,
+		},
+	}, nil
+}
+
+// Ship 发送日志到Logstash
+func (ls *LogstashShipper) Ship(entry LogEntry) error {
+	if !ls.config.Enabled {
+		return nil
+	}
+
+	// 序列化日志条目
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+
+	// 发送到所有Logstash主机
+	for _, host := range ls.config.Hosts {
+		url := fmt.Sprintf("http://%s/%s", host, ls.config.Index)
+
+		req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+		if err != nil {
+			continue
+		}
+
+		req.Header.Set("Content-Type", "application/json")
+		if ls.config.Username != "" && ls.config.Password != "" {
+			req.SetBasicAuth(ls.config.Username, ls.config.Password)
+		}
+
+		resp, err := ls.client.Do(req)
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+	}
+
+	return nil
+}
+
+// KibanaConfig Kibana配置
+type KibanaConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
+// KibanaClient Kibana客户端
+type KibanaClient struct {
+	config *KibanaConfig
+	client *http.Client
+}
+
+// NewKibanaClient 创建Kibana客户端
+func NewKibanaClient(config *KibanaConfig) (*KibanaClient, error) {
+	if !config.Enabled {
+		return nil, nil
+	}
+
+	return &KibanaClient{
+		config: config,
+		client: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+	}, nil
+}
+
+// CreateDashboard 创建仪表盘
+func (kc *KibanaClient) CreateDashboard(name string, index string) error {
+	if !kc.config.Enabled {
+		return nil
+	}
+
+	// 构建仪表盘JSON
+	dashboard := map[string]interface{}{
+		"dashboard": map[string]interface{}{
+			"title": name,
+			"panels": []map[string]interface{}{
+				{
+					"title": "Log Level Distribution",
+					"type":  "histogram",
+					"gridPos": map[string]interface{}{
+						"x": 0, "y": 0, "w": 12, "h": 8,
+					},
+				},
+				{
+					"title": "Log Timeline",
+					"type":  "line",
+					"gridPos": map[string]interface{}{
+						"x": 12, "y": 0, "w": 12, "h": 8,
+					},
+				},
+			},
+		},
+		"index": index,
+	}
+
+	data, err := json.Marshal(dashboard)
+	if err != nil {
+		return err
+	}
+
+	url := fmt.Sprintf("http://%s:%d/api/saved_objects/dashboard", kc.config.Host, kc.config.Port)
+	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("kbn-xsrf", "true")
+
+	if kc.config.Username != "" && kc.config.Password != "" {
+		req.SetBasicAuth(kc.config.Username, kc.config.Password)
+	}
+
+	resp, err := kc.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to create dashboard: %s", resp.Status)
+	}
+
+	return nil
+}
+
+// ELKStack ELK技术栈
+type ELKStack struct {
+	Elasticsearch *ELKShipper
+	Logstash     *LogstashShipper
+	Kibana       *KibanaClient
+	config       *ELKConfig
+}
+
+// NewELKStack 创建ELK技术栈
+func NewELKStack(elkConfig *ELKConfig, logstashConfig *LogstashConfig, kibanaConfig *KibanaConfig) (*ELKStack, error) {
+	stack := &ELKStack{
+		config: elkConfig,
+	}
+
+	// 创建Elasticsearch传输器
+	if elkConfig != nil {
+		elasticsearch, err := NewELKShipper(elkConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Elasticsearch shipper: %w", err)
+		}
+		stack.Elasticsearch = elasticsearch
+	}
+
+	// 创建Logstash传输器
+	if logstashConfig != nil {
+		logstash, err := NewLogstashShipper(logstashConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Logstash shipper: %w", err)
+		}
+		stack.Logstash = logstash
+	}
+
+	// 创建Kibana客户端
+	if kibanaConfig != nil {
+		kibana, err := NewKibanaClient(kibanaConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Kibana client: %w", err)
+		}
+		stack.Kibana = kibana
+	}
+
+	return stack, nil
+}
+
+// Ship 发送日志
+func (es *ELKStack) Ship(entry LogEntry) error {
+	var errs []error
+
+	// 发送到Elasticsearch
+	if es.Elasticsearch != nil {
+		if err := es.Elasticsearch.Ship(entry); err != nil {
+			errs = append(errs, fmt.Errorf("Elasticsearch: %w", err))
+		}
+	}
+
+	// 发送到Logstash
+	if es.Logstash != nil {
+		if err := es.Logstash.Ship(entry); err != nil {
+			errs = append(errs, fmt.Errorf("Logstash: %w", err))
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("multiple errors: %v", errs)
+	}
+
+	return nil
+}
+
+// Close 关闭ELK技术栈
+func (es *ELKStack) Close() error {
+	var errs []error
+
+	if es.Elasticsearch != nil {
+		if err := es.Elasticsearch.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("Elasticsearch: %w", err))
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("multiple errors: %v", errs)
+	}
+
+	return nil
+}

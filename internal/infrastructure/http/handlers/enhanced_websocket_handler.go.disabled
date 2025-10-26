@@ -1,0 +1,659 @@
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"time"
+
+	"go-backend/internal/infrastructure/websocket"
+	"go-backend/internal/shared/types"
+	"go-backend/pkg/response"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+)
+
+// EnhancedWebSocketHandler 增强WebSocket处理器
+type EnhancedWebSocketHandler struct {
+	hub              *websocket.Hub
+	manager          *websocket.Manager
+	positionHandler  *websocket.PositionHandler
+	statusHandler    *websocket.RunningStatusHandler
+	healthHandler    *websocket.HealthCheckHandler
+	diagnosticsHandler *websocket.DiagnosticsHandler
+	logger           types.Logger
+	config           *websocket.EnhancedHandlerConfig
+	upgrader         websocket.Upgrader
+}
+
+// NewEnhancedWebSocketHandler 创建增强WebSocket处理器
+func NewEnhancedWebSocketHandler(
+	hub *websocket.Hub,
+	manager *websocket.Manager,
+	logger types.Logger,
+) *EnhancedWebSocketHandler {
+	// 创建配置
+	config := &websocket.EnhancedHandlerConfig{
+		Enabled:           true,
+		EnableAuth:        true,
+		EnableMetrics:     true,
+		Endpoints:         []string{"position", "status", "health", "diagnostics"},
+		ReadBufferSize:    4096,
+		WriteBufferSize:   4096,
+		PingInterval:      30 * time.Second,
+		PongWait:          60 * time.Second,
+		WriteWait:         10 * time.Second,
+		MaxMessageSize:    32768,
+		EnableCompression: true,
+	}
+
+	// 创建WebSocket升级器
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			// 生产环境中应该严格限制来源
+			return true // 开发环境允许所有来源
+		},
+		ReadBufferSize:  config.ReadBufferSize,
+		WriteBufferSize: config.WriteBufferSize,
+		EnableCompression: config.EnableCompression,
+	}
+
+	handler := &EnhancedWebSocketHandler{
+		hub:     hub,
+		manager: manager,
+		logger:  logger,
+		config:  config,
+		upgrader: upgrader,
+	}
+
+	// 初始化功能处理器
+	handler.initializeHandlers()
+
+	return handler
+}
+
+// initializeHandlers 初始化功能处理器
+func (h *EnhancedWebSocketHandler) initializeHandlers() {
+	h.positionHandler = websocket.NewPositionHandler(h.logger)
+	h.statusHandler = websocket.NewRunningStatusHandler(h.logger)
+	h.healthHandler = websocket.NewHealthCheckHandler(h.logger)
+	h.diagnosticsHandler = websocket.NewDiagnosticsHandler(h.logger)
+}
+
+// RegisterRoutes 注册WebSocket高级功能路由
+func (h *EnhancedWebSocketHandler) RegisterRoutes(group types.RouteGroup) {
+	// 基础WebSocket连接
+	group.GET("/ws", h.HandleWebSocket)
+
+	// 高级功能WebSocket端点
+	wsAdvanced := group.Group("/ws")
+	wsAdvanced.GET("/position", h.HandlePositionWebSocket)
+	wsAdvanced.GET("/status", h.HandleStatusWebSocket)
+	wsAdvanced.GET("/health", h.HandleHealthWebSocket)
+	wsAdvanced.GET("/diagnostics", h.HandleDiagnosticsWebSocket)
+
+	// WebSocket状态管理API
+	wsAPI := group.Group("/api/v1/websocket")
+	wsAPI.GET("/status", h.GetWebSocketStatus)
+	wsAPI.GET("/clients", h.GetConnectedClients)
+	wsAPI.GET("/sessions", h.GetActiveSessions)
+	wsAPI.POST("/broadcast", h.BroadcastMessage)
+	wsAPI.DELETE("/disconnect/:clientId", h.DisconnectClient)
+
+	// 手动定位API
+	positionAPI := group.Group("/api/v1/position")
+	positionAPI.POST("/move", h.MoveToPosition)
+	positionAPI.POST("/stop", h.StopPositioning)
+	positionAPI.GET("/tasks", h.GetPositionTasks)
+	positionAPI.GET("/tasks/:taskId", h.GetPositionTask)
+	positionAPI.DELETE("/tasks/:taskId", h.CancelPositionTask)
+
+	// 运行状态API
+	statusAPI := group.Group("/api/v1/status")
+	statusAPI.GET("/system", h.GetSystemStatus)
+	statusAPI.GET("/devices", h.GetDeviceStatus)
+	statusAPI.GET("/performance", h.GetPerformanceMetrics)
+	statusAPI.GET("/alerts", h.GetSystemAlerts)
+
+	// 健康检查API
+	healthAPI := group.Group("/api/v1/health")
+	healthAPI.GET("/check", h.PerformHealthCheck)
+	healthAPI.GET("/history", h.GetHealthHistory)
+	healthAPI.GET("/components", h.GetHealthComponents)
+
+	// 设备诊断API
+	diagnosticsAPI := group.Group("/api/v1/diagnostics")
+	diagnosticsAPI.POST("/start", h.StartDiagnostics)
+	diagnosticsAPI.GET("/sessions/:sessionId", h.GetDiagnosticsSession)
+	diagnosticsAPI.GET("/reports/:reportId", h.GetDiagnosticsReport)
+}
+
+// HandleWebSocket 处理基础WebSocket连接
+// @Summary WebSocket连接端点
+// @Description 建立WebSocket连接以接收实时状态更新
+// @Tags WebSocket
+// @Param type query string false "客户端类型" Enums(dashboard,operator,monitor)
+// @Param token query string false "认证令牌"
+// @Success 101 {string} string "Switching Protocols"
+// @Router /ws [get]
+func (h *EnhancedWebSocketHandler) HandleWebSocket(c *gin.Context) {
+	h.logger.Info("WebSocket连接请求", map[string]interface{}{
+		"client_ip":   c.ClientIP(),
+		"user_agent":  c.GetHeader("User-Agent"),
+		"client_type": c.Query("type"),
+		"token":       c.Query("token"),
+	})
+
+	// 处理WebSocket升级和连接
+	h.hub.HandleWebSocket(c)
+}
+
+// HandlePositionWebSocket 处理手动定位WebSocket
+// @Summary 手动定位WebSocket
+// @Description 设备手动定位的WebSocket连接
+// @Tags WebSocket
+// @Param deviceId query string true "设备ID"
+// @Param token query string false "认证令牌"
+// @Success 101 {string} string "Switching Protocols"
+// @Router /ws/position [get]
+func (h *EnhancedWebSocketHandler) HandlePositionWebSocket(c *gin.Context) {
+	deviceID := c.Query("deviceId")
+	if deviceID == "" {
+		response.Error(c, http.StatusBadRequest, "设备ID不能为空")
+		return
+	}
+
+	h.logger.Info("手动定位WebSocket连接", map[string]interface{}{
+		"device_id": deviceID,
+		"client_ip": c.ClientIP(),
+	})
+
+	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		h.logger.Error("WebSocket升级失败", map[string]interface{}{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	// 创建增强会话
+	session := &websocket.EnhancedSession{
+		SessionID:    websocket.GenerateRequestID(),
+		ClientID:     deviceID,
+		ClientType:   "position",
+		Subscriptions: map[string]bool{"position": true},
+		CreatedAt:    time.Now(),
+		LastActivity: time.Now(),
+	}
+
+	// 启动定位WebSocket处理
+	go h.positionHandler.HandlePositionWebSocket(conn, session)
+}
+
+// HandleStatusWebSocket 处理运行状态WebSocket
+// @Summary 运行状态WebSocket
+// @Description 系统运行状态的WebSocket连接
+// @Tags WebSocket
+// @Param interval query string false "状态更新间隔(秒)" default(30)
+// @Param token query string false "认证令牌"
+// @Success 101 {string} string "Switching Protocols"
+// @Router /ws/status [get]
+func (h *EnhancedWebSocketHandler) HandleStatusWebSocket(c *gin.Context) {
+	intervalStr := c.DefaultQuery("interval", "30")
+	interval, err := strconv.Atoi(intervalStr)
+	if err != nil || interval < 1 {
+		interval = 30
+	}
+
+	h.logger.Info("运行状态WebSocket连接", map[string]interface{}{
+		"interval": interval,
+		"client_ip": c.ClientIP(),
+	})
+
+	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		h.logger.Error("WebSocket升级失败", map[string]interface{}{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	// 创建增强会话
+	session := &websocket.EnhancedSession{
+		SessionID:    websocket.GenerateRequestID(),
+		ClientID:     websocket.GenerateRequestID(),
+		ClientType:   "status",
+		Subscriptions: map[string]bool{"status": true},
+		CreatedAt:    time.Now(),
+		LastActivity: time.Now(),
+	}
+
+	// 启动状态WebSocket处理
+	go h.statusHandler.HandleStatusWebSocket(conn, session, time.Duration(interval)*time.Second)
+}
+
+// HandleHealthWebSocket 处理健康检查WebSocket
+// @Summary 健康检查WebSocket
+// @Description 系统健康检查的WebSocket连接
+// @Tags WebSocket
+// @Param checkType query string false "检查类型" Enums(basic,full,custom) default(basic)
+// @Param token query string false "认证令牌"
+// @Success 101 {string} string "Switching Protocols"
+// @Router /ws/health [get]
+func (h *EnhancedWebSocketHandler) HandleHealthWebSocket(c *gin.Context) {
+	checkType := c.DefaultQuery("checkType", "basic")
+
+	h.logger.Info("健康检查WebSocket连接", map[string]interface{}{
+		"check_type": checkType,
+		"client_ip":  c.ClientIP(),
+	})
+
+	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		h.logger.Error("WebSocket升级失败", map[string]interface{}{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	// 创建增强会话
+	session := &websocket.EnhancedSession{
+		SessionID:    websocket.GenerateRequestID(),
+		ClientID:     websocket.GenerateRequestID(),
+		ClientType:   "health",
+		Subscriptions: map[string]bool{"health": true},
+		CreatedAt:    time.Now(),
+		LastActivity: time.Now(),
+	}
+
+	// 启动健康检查WebSocket处理
+	go h.healthHandler.HandleHealthWebSocket(conn, session, checkType)
+}
+
+// HandleDiagnosticsWebSocket 处理设备诊断WebSocket
+// @Summary 设备诊断WebSocket
+// @Description 设备诊断和故障检测的WebSocket连接
+// @Tags WebSocket
+// @Param deviceId query string true "设备ID"
+// @Param token query string false "认证令牌"
+// @Success 101 {string} string "Switching Protocols"
+// @Router /ws/diagnostics [get]
+func (h *EnhancedWebSocketHandler) HandleDiagnosticsWebSocket(c *gin.Context) {
+	deviceID := c.Query("deviceId")
+	if deviceID == "" {
+		response.Error(c, http.StatusBadRequest, "设备ID不能为空")
+		return
+	}
+
+	h.logger.Info("设备诊断WebSocket连接", map[string]interface{}{
+		"device_id": deviceID,
+		"client_ip": c.ClientIP(),
+	})
+
+	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		h.logger.Error("WebSocket升级失败", map[string]interface{}{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	// 创建增强会话
+	session := &websocket.EnhancedSession{
+		SessionID:    websocket.GenerateRequestID(),
+		ClientID:     deviceID,
+		ClientType:   "diagnostics",
+		Subscriptions: map[string]bool{"diagnostics": true},
+		CreatedAt:    time.Now(),
+		LastActivity: time.Now(),
+	}
+
+	// 启动诊断WebSocket处理
+	go h.diagnosticsHandler.HandleDiagnosticsWebSocket(conn, session)
+}
+
+// API端点实现
+
+// GetWebSocketStatus 获取WebSocket状态
+func (h *EnhancedWebSocketHandler) GetWebSocketStatus(c *gin.Context) {
+	status := EnhancedWebSocketStatusResponse{
+		ServiceStatus:       "running",
+		ConnectedClients:    h.hub.GetClientCount(),
+		LastUpdate:          time.Now().Format(time.RFC3339),
+		SupportedEndpoints:  []string{"/ws", "/ws/position", "/ws/status", "/ws/health", "/ws/diagnostics"},
+		EnabledFeatures:     h.config.Endpoints,
+		TotalSessions:        h.manager.GetSessionCount(),
+		ActivePositionTasks: h.positionHandler.GetActiveTaskCount(),
+		ActiveStatusSessions: h.statusHandler.GetActiveSessionCount(),
+		ActiveHealthSessions: h.healthHandler.GetActiveSessionCount(),
+		ActiveDiagnosticSessions: h.diagnosticsHandler.GetActiveSessionCount(),
+	}
+
+	response.Success(c, status)
+}
+
+// GetConnectedClients 获取已连接的客户端
+func (h *EnhancedWebSocketHandler) GetConnectedClients(c *gin.Context) {
+	clients := h.hub.GetConnectedClients()
+	response.Success(c, ConnectedClientsResponse{
+		Total:   len(clients),
+		Clients: clients,
+	})
+}
+
+// GetActiveSessions 获取活跃会话
+func (h *EnhancedWebSocketHandler) GetActiveSessions(c *gin.Context) {
+	sessions := h.manager.GetAllSessions()
+	response.Success(c, ActiveSessionsResponse{
+		Total:    len(sessions),
+		Sessions: sessions,
+	})
+}
+
+// BroadcastMessage 广播消息
+func (h *EnhancedWebSocketHandler) BroadcastMessage(c *gin.Context) {
+	var request BroadcastRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.Error(c, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	// 创建WebSocket消息
+	message := websocket.CreateWSMessage(request.Type, request.Data)
+
+	// 广播消息
+	h.hub.BroadcastMessage(message)
+
+	response.Success(c, map[string]interface{}{
+		"message": "消息已广播",
+		"type":    request.Type,
+		"clients": h.hub.GetClientCount(),
+	})
+}
+
+// DisconnectClient 断开客户端连接
+func (h *EnhancedWebSocketHandler) DisconnectClient(c *gin.Context) {
+	clientID := c.Param("clientId")
+	if clientID == "" {
+		response.Error(c, http.StatusBadRequest, "客户端ID不能为空")
+		return
+	}
+
+	success := h.hub.DisconnectClient(clientID)
+	if success {
+		response.Success(c, map[string]interface{}{
+			"message": "客户端已断开连接",
+			"client_id": clientID,
+		})
+	} else {
+		response.Error(c, http.StatusNotFound, "客户端不存在")
+	}
+}
+
+// 手动定位API实现
+
+// MoveToPosition 移动到指定位置
+func (h *EnhancedWebSocketHandler) MoveToPosition(c *gin.Context) {
+	var request websocket.PositionRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.Error(c, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	taskID, err := h.positionHandler.StartPositionTask(&request)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, map[string]interface{}{
+		"task_id": taskID,
+		"message": "定位任务已启动",
+	})
+}
+
+// StopPositioning 停止定位
+func (h *EnhancedWebSocketHandler) StopPositioning(c *gin.Context) {
+	var request struct {
+		TaskID string `json:"task_id"`
+	}
+
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.Error(c, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	err := h.positionHandler.StopPositionTask(request.TaskID)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, map[string]interface{}{
+		"message": "定位任务已停止",
+	})
+}
+
+// GetPositionTasks 获取定位任务列表
+func (h *EnhancedWebSocketHandler) GetPositionTasks(c *gin.Context) {
+	tasks := h.positionHandler.GetAllTasks()
+	response.Success(c, PositionTasksResponse{
+		Total: len(tasks),
+		Tasks: tasks,
+	})
+}
+
+// GetPositionTask 获取定位任务详情
+func (h *EnhancedWebSocketHandler) GetPositionTask(c *gin.Context) {
+	taskID := c.Param("taskId")
+	task := h.positionHandler.GetTask(taskID)
+	if task == nil {
+		response.Error(c, http.StatusNotFound, "任务不存在")
+		return
+	}
+
+	response.Success(c, task)
+}
+
+// CancelPositionTask 取消定位任务
+func (h *EnhancedWebSocketHandler) CancelPositionTask(c *gin.Context) {
+	taskID := c.Param("taskId")
+	err := h.positionHandler.CancelTask(taskID)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, map[string]interface{}{
+		"message": "任务已取消",
+	})
+}
+
+// 运行状态API实现
+
+// GetSystemStatus 获取系统状态
+func (h *EnhancedWebSocketHandler) GetSystemStatus(c *gin.Context) {
+	status, err := h.statusHandler.GetSystemStatus()
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, status)
+}
+
+// GetDeviceStatus 获取设备状态
+func (h *EnhancedWebSocketHandler) GetDeviceStatus(c *gin.Context) {
+	deviceID := c.Query("device_id")
+
+	if deviceID != "" {
+		status, err := h.statusHandler.GetDeviceStatus(deviceID)
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		response.Success(c, status)
+	} else {
+		statuses, err := h.statusHandler.GetAllDeviceStatus()
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		response.Success(c, DeviceStatusesResponse{
+			Total: len(statuses),
+			Devices: statuses,
+		})
+	}
+}
+
+// GetPerformanceMetrics 获取性能指标
+func (h *EnhancedWebSocketHandler) GetPerformanceMetrics(c *gin.Context) {
+	metrics, err := h.statusHandler.GetPerformanceMetrics()
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, metrics)
+}
+
+// GetSystemAlerts 获取系统告警
+func (h *EnhancedWebSocketHandler) GetSystemAlerts(c *gin.Context) {
+	alerts, err := h.statusHandler.GetSystemAlerts()
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, SystemAlertsResponse{
+		Total:  len(alerts),
+		Alerts: alerts,
+	})
+}
+
+// 健康检查API实现
+
+// PerformHealthCheck 执行健康检查
+func (h *EnhancedWebSocketHandler) PerformHealthCheck(c *gin.Context) {
+	checkType := c.DefaultQuery("check_type", "basic")
+
+	result, err := h.healthHandler.PerformHealthCheck(checkType)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, result)
+}
+
+// GetHealthHistory 获取健康检查历史
+func (h *EnhancedWebSocketHandler) GetHealthHistory(c *gin.Context) {
+	history := h.healthHandler.GetHealthHistory()
+	response.Success(c, HealthHistoryResponse{
+		Total:   len(history),
+		History: history,
+	})
+}
+
+// GetHealthComponents 获取健康检查组件
+func (h *EnhancedWebSocketHandler) GetHealthComponents(c *gin.Context) {
+	components := h.healthHandler.GetAvailableComponents()
+	response.Success(c, components)
+}
+
+// 设备诊断API实现
+
+// StartDiagnostics 启动设备诊断
+func (h *EnhancedWebSocketHandler) StartDiagnostics(c *gin.Context) {
+	var request websocket.DiagnosticsRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.Error(c, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	sessionID, err := h.diagnosticsHandler.StartDiagnostics(&request)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	response.Success(c, map[string]interface{}{
+		"session_id": sessionID,
+		"message": "诊断已启动",
+	})
+}
+
+// GetDiagnosticsSession 获取诊断会话
+func (h *EnhancedWebSocketHandler) GetDiagnosticsSession(c *gin.Context) {
+	sessionID := c.Param("sessionId")
+	session := h.diagnosticsHandler.GetSession(sessionID)
+	if session == nil {
+		response.Error(c, http.StatusNotFound, "诊断会话不存在")
+		return
+	}
+
+	response.Success(c, session)
+}
+
+// GetDiagnosticsReport 获取诊断报告
+func (h *EnhancedWebSocketHandler) GetDiagnosticsReport(c *gin.Context) {
+	reportID := c.Param("reportId")
+	report := h.diagnosticsHandler.GetReport(reportID)
+	if report == nil {
+		response.Error(c, http.StatusNotFound, "诊断报告不存在")
+		return
+	}
+
+	response.Success(c, report)
+}
+
+// 响应结构体定义
+
+type EnhancedWebSocketStatusResponse struct {
+	ServiceStatus              string    `json:"service_status"`
+	ConnectedClients           int       `json:"connected_clients"`
+	LastUpdate                 string    `json:"last_update"`
+	SupportedEndpoints         []string  `json:"supported_endpoints"`
+	EnabledFeatures            []string  `json:"enabled_features"`
+	TotalSessions              int       `json:"total_sessions"`
+	ActivePositionTasks        int       `json:"active_position_tasks"`
+	ActiveStatusSessions       int       `json:"active_status_sessions"`
+	ActiveHealthSessions       int       `json:"active_health_sessions"`
+	ActiveDiagnosticSessions   int       `json:"active_diagnostic_sessions"`
+}
+
+type ConnectedClientsResponse struct {
+	Total   int                `json:"total"`
+	Clients []websocket.Client `json:"clients"`
+}
+
+type ActiveSessionsResponse struct {
+	Total    int                    `json:"total"`
+	Sessions []websocket.EnhancedSession `json:"sessions"`
+}
+
+type BroadcastRequest struct {
+	Type string      `json:"type"`
+	Data interface{} `json:"data"`
+}
+
+type PositionTasksResponse struct {
+	Total  int                        `json:"total"`
+	Tasks  []*websocket.PositionTask   `json:"tasks"`
+}
+
+type DeviceStatusesResponse struct {
+	Total   int                              `json:"total"`
+	Devices []websocket.DeviceStatusInfo      `json:"devices"`
+}
+
+type SystemAlertsResponse struct {
+	Total   int                         `json:"total"`
+	Alerts  []websocket.StatusAlert     `json:"alerts"`
+}
+
+type HealthHistoryResponse struct {
+	Total   int                              `json:"total"`
+	History []websocket.HealthCheckResponse `json:"history"`
+}

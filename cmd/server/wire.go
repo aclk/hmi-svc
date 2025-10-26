@@ -8,7 +8,6 @@ import (
 	"github.com/google/wire"
 
 	appservices "go-backend/internal/application/services"
-	authservice "go-backend/internal/domain/auth/service"
 	integrationservice "go-backend/internal/domain/integration/service"
 	inventoryservice "go-backend/internal/domain/inventory/service"
 	machineservice "go-backend/internal/domain/machine/service"
@@ -57,27 +56,30 @@ var RepositorySet = wire.NewSet(
 	ProvideDictionaryItemRepository,
 	ProvideHostInstructionRepository,
 	ProvideWMSItemRepository,
+	ProvideGridRepository,
+	ProvideInventoryRepository,
 	ProvidePLCTagRepository,
 	ProvideSystemAlarmRepository,
 	ProvidePLCTaskRepository,
+	ProvidePermissionRepository,
 )
 
 // 应用服务提供者集合
 var ApplicationServiceSet = wire.NewSet(
 	ProvideEventPublisher,
 	ProvideAuthenticationService,
+	ProvideJWTAuthService,
 	ProvideUserManagementService,
 	ProvideInstructionProcessingService,
 	ProvideSystemConfigService,
 	ProvidePLCMonitoringService,
 	ProvideAlarmManagementService,
 	ProvideWarehousePLCService,
+	ProvidePermissionService,
 )
 
 // 领域服务提供者集合
 var DomainServiceSet = wire.NewSet(
-	authservice.NewAuthService,
-	authservice.NewAuthServiceAdapter,
 	machineservice.NewMachineService,
 	warehouseservice.NewWarehouseService,
 	integrationservice.NewIntegrationService,

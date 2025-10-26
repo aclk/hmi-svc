@@ -19,6 +19,30 @@ type InstructionProcessingService struct {
 	plcService      service.PLCService
 }
 
+var allowedStatusTransitions = map[entity.InstructionStatus]map[entity.InstructionStatus]bool{
+	entity.InstructionStatusPending: {
+		entity.InstructionStatusPending:   true,
+		entity.InstructionStatusQueued:    true,
+		entity.InstructionStatusCancelled: true,
+	},
+	entity.InstructionStatusQueued: {
+		entity.InstructionStatusPending:   true,
+		entity.InstructionStatusQueued:    true,
+		entity.InstructionStatusExecuting: true,
+		entity.InstructionStatusCancelled: true,
+	},
+	entity.InstructionStatusExecuting: {
+		entity.InstructionStatusCancelled: true,
+	},
+	entity.InstructionStatusFailed: {
+		entity.InstructionStatusPending:   true,
+		entity.InstructionStatusQueued:    true,
+		entity.InstructionStatusCancelled: true,
+	},
+	entity.InstructionStatusCancelled: {},
+	entity.InstructionStatusCompleted: {},
+}
+
 // NewInstructionProcessingService 创建指令处理服务
 func NewInstructionProcessingService(
 	logger logging.Logger,
@@ -55,7 +79,10 @@ type CreateInstructionCommand struct {
 	CreatedBy         string                 `json:"created_by"`
 }
 
-// CreateInstruction 创建指令
+// CreateInstruction 保存一条来自 WMS/手动请求的新指令
+// 1. 按请求构造 HostInstruction（默认状态 pending）
+// 2. 立即持久化，随后将状态切换为 queued（兼容 Java 行为）
+// 3. 返回最终入库后的实体
 func (s *InstructionProcessingService) CreateInstruction(ctx context.Context, cmd *CreateInstructionCommand) (*entity.HostInstruction, error) {
 	s.logger.Info(ctx, "创建指令", "type", cmd.InstructionType, "instruction_id", cmd.InstructionID)
 
@@ -107,7 +134,9 @@ type ExecuteInstructionCommand struct {
 	Operator      string `json:"operator"`
 }
 
-// ExecuteInstruction 执行指令
+// ExecuteInstruction 将 pending/queued 指令切换为执行中
+// - 用于手工派发或自动调度前状态变更
+// - TODO: 后续接入 PLC 任务派发
 func (s *InstructionProcessingService) ExecuteInstruction(ctx context.Context, cmd *ExecuteInstructionCommand) error {
 	s.logger.Info(ctx, "执行指令", "instruction_id", cmd.InstructionID, "operator", cmd.Operator)
 
@@ -152,7 +181,17 @@ type CompleteInstructionCommand struct {
 	Operator       string  `json:"operator"`
 }
 
-// CompleteInstruction 完成指令
+// UpdateInstructionCommand 更新指令命令
+type UpdateInstructionCommand struct {
+	InstructionID    string                    `json:"instruction_id" validate:"required"`
+	Status           *entity.InstructionStatus `json:"status,omitempty"`
+	Priority         *int                      `json:"priority,omitempty"`
+	AssignedOperator *string                   `json:"assigned_operator,omitempty"`
+	Notes            *string                   `json:"notes,omitempty"`
+	UpdatedBy        string                    `json:"updated_by"`
+}
+
+// CompleteInstruction 标记指令执行完成并写入实际数量
 func (s *InstructionProcessingService) CompleteInstruction(ctx context.Context, cmd *CompleteInstructionCommand) error {
 	s.logger.Info(ctx, "完成指令", "instruction_id", cmd.InstructionID)
 
@@ -190,7 +229,7 @@ type FailInstructionCommand struct {
 	ErrorMessage  string `json:"error_message" validate:"required"`
 }
 
-// FailInstruction 标记指令失败
+// FailInstruction 填写失败原因并记录失败时间
 func (s *InstructionProcessingService) FailInstruction(ctx context.Context, cmd *FailInstructionCommand) error {
 	s.logger.Info(ctx, "指令失败", "instruction_id", cmd.InstructionID, "error", cmd.ErrorMessage)
 
@@ -216,7 +255,8 @@ func (s *InstructionProcessingService) FailInstruction(ctx context.Context, cmd 
 	return nil
 }
 
-// CancelInstruction 取消指令
+// CancelInstruction 取消仍处于待执行阶段的指令
+// 返回错误条件：未找到 / 状态不可取消
 func (s *InstructionProcessingService) CancelInstruction(ctx context.Context, instructionID, operator string) error {
 	s.logger.Info(ctx, "取消指令", "instruction_id", instructionID, "operator", operator)
 
@@ -246,6 +286,58 @@ func (s *InstructionProcessingService) CancelInstruction(ctx context.Context, in
 	s.logger.Info(ctx, "指令已取消", "instruction_id", instructionID)
 
 	return nil
+}
+
+// UpdateInstruction 更新队列指令的状态/优先级/指派人等字段
+// - 针对后台配置面板上的编辑场景
+// - 仅允许合法状态流转，持久化后返回最新实体
+func (s *InstructionProcessingService) UpdateInstruction(ctx context.Context, cmd *UpdateInstructionCommand) (*entity.HostInstruction, error) {
+	if cmd == nil {
+		return nil, fmt.Errorf("无效的更新请求")
+	}
+
+	instruction, err := s.instructionRepo.FindByInstructionID(ctx, cmd.InstructionID)
+	if err != nil {
+		return nil, fmt.Errorf("查询指令失败: %w", err)
+	}
+	if instruction == nil {
+		return nil, fmt.Errorf("指令不存在")
+	}
+
+	// 状态更新
+	if cmd.Status != nil {
+		target := *cmd.Status
+		if !isStatusTransitionAllowed(instruction.Status, target) {
+			return nil, fmt.Errorf("指令状态不允许从 %s 变更为 %s", instruction.Status, target)
+		}
+		if err := applyStatusChange(instruction, target); err != nil {
+			return nil, err
+		}
+	}
+
+	if cmd.Priority != nil {
+		instruction.Priority = *cmd.Priority
+	}
+	if cmd.AssignedOperator != nil {
+		instruction.AssignedOperator = *cmd.AssignedOperator
+	}
+	if cmd.Notes != nil {
+		instruction.Notes = *cmd.Notes
+	}
+	if cmd.UpdatedBy != "" {
+		instruction.UpdatedBy = cmd.UpdatedBy
+	}
+
+	if err := s.instructionRepo.Update(ctx, instruction); err != nil {
+		return nil, fmt.Errorf("更新指令失败: %w", err)
+	}
+
+	s.logger.Info(ctx, "指令已更新",
+		"instruction_id", instruction.InstructionID,
+		"status", instruction.Status,
+		"priority", instruction.Priority)
+
+	return instruction, nil
 }
 
 // GetInstruction 获取指令详情
@@ -281,7 +373,7 @@ type ListInstructionsResult struct {
 	TotalPages   int                       `json:"total_pages"`
 }
 
-// ListInstructions 查询指令列表
+// ListInstructions 分页/条件查询队列，保持与 Java 接口一致
 func (s *InstructionProcessingService) ListInstructions(ctx context.Context, query *ListInstructionsQuery) (*ListInstructionsResult, error) {
 	var instructions []*entity.HostInstruction
 	var total int64
@@ -393,7 +485,7 @@ type InstructionStats struct {
 	FailedCount    int64 `json:"failed_count"`
 }
 
-// GetInstructionStats 获取指令统计信息
+// GetInstructionStats 汇总不同状态下的指令数量
 func (s *InstructionProcessingService) GetInstructionStats(ctx context.Context) (*InstructionStats, error) {
 	stats := &InstructionStats{}
 
@@ -425,7 +517,7 @@ func (s *InstructionProcessingService) GetInstructionStats(ctx context.Context) 
 	return stats, nil
 }
 
-// CleanupOldInstructions 清理旧指令
+// CleanupOldInstructions 清理超过 daysOld 的历史指令以减小表数据量
 func (s *InstructionProcessingService) CleanupOldInstructions(ctx context.Context, daysOld int) error {
 	s.logger.Info(ctx, "清理旧指令", "days_old", daysOld)
 
@@ -457,8 +549,9 @@ func (s *InstructionProcessingService) RetryInstruction(ctx context.Context, ins
 			instruction.Status, instruction.RetryCount, instruction.MaxRetries)
 	}
 
-	// 增加重试次数
+	// 增加重试次数并重新入队
 	instruction.IncrementRetry()
+	instruction.MarkAsQueued()
 	instruction.UpdatedBy = operator
 
 	if err := s.instructionRepo.Update(ctx, instruction); err != nil {
@@ -467,5 +560,54 @@ func (s *InstructionProcessingService) RetryInstruction(ctx context.Context, ins
 
 	s.logger.Info(ctx, "指令已重试", "instruction_id", instructionID, "retry_count", instruction.RetryCount)
 
+	return nil
+}
+
+// DeleteInstruction 彻底移除一条失败/已取消的指令
+// - 用于运维清理或重新导入
+func (s *InstructionProcessingService) DeleteInstruction(ctx context.Context, instructionID string) error {
+	instruction, err := s.instructionRepo.FindByInstructionID(ctx, instructionID)
+	if err != nil {
+		return fmt.Errorf("查询指令失败: %w", err)
+	}
+	if instruction == nil {
+		return fmt.Errorf("指令不存在")
+	}
+
+	if err := s.instructionRepo.Delete(ctx, instruction.ID); err != nil {
+		return fmt.Errorf("删除指令失败: %w", err)
+	}
+
+	s.logger.Info(ctx, "指令已删除", "instruction_id", instructionID)
+	return nil
+}
+
+func isStatusTransitionAllowed(from, to entity.InstructionStatus) bool {
+	if from == to {
+		return true
+	}
+	alloweds, ok := allowedStatusTransitions[from]
+	if !ok {
+		return false
+	}
+	return alloweds[to]
+}
+
+func applyStatusChange(instruction *entity.HostInstruction, target entity.InstructionStatus) error {
+	switch target {
+	case entity.InstructionStatusPending:
+		instruction.ResetToPending()
+	case entity.InstructionStatusQueued:
+		instruction.MarkAsQueued()
+	case entity.InstructionStatusExecuting:
+		if !instruction.IsPending() {
+			return fmt.Errorf("仅待执行状态的指令可以标记为执行中")
+		}
+		instruction.MarkAsExecuting()
+	case entity.InstructionStatusCancelled:
+		instruction.MarkAsCancelled()
+	default:
+		return fmt.Errorf("暂不支持的状态更新: %s", target)
+	}
 	return nil
 }

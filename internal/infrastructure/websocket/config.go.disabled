@@ -1,0 +1,344 @@
+package websocket
+
+import (
+	"time"
+)
+
+// WebSocketConfig WebSocket完整配置
+type WebSocketConfig struct {
+	// 基础配置
+	Enabled      bool          `yaml:"enabled" json:"enabled"`       // 是否启用WebSocket
+	Path         string        `yaml:"path" json:"path"`             // WebSocket路径
+	MaxConnections int         `yaml:"max_connections" json:"max_connections"` // 最大连接数
+
+	// 性能配置
+	ReadBufferSize    int           `yaml:"read_buffer_size" json:"read_buffer_size"`    // 读缓冲区大小
+	WriteBufferSize   int           `yaml:"write_buffer_size" json:"write_buffer_size"`   // 写缓冲区大小
+	PingInterval      time.Duration `yaml:"ping_interval" json:"ping_interval"`           // 心跳间隔
+	PongWait          time.Duration `yaml:"pong_wait" json:"pong_wait"`                   // 等待pong超时
+	WriteWait         time.Duration `yaml:"write_wait" json:"write_wait"`                 // 写入超时
+	MaxMessageSize    int64         `yaml:"max_message_size" json:"max_message_size"`     // 最大消息大小
+	EnableCompression bool          `yaml:"enable_compression" json:"enable_compression"` // 是否启用压缩
+
+	// 认证配置
+	Auth struct {
+		Enabled          bool     `yaml:"enabled" json:"enabled"`           // 是否启用认证
+		TokenRequired    bool     `yaml:"token_required" json:"token_required"`     // 是否需要令牌
+		SessionTimeout   int      `yaml:"session_timeout" json:"session_timeout"`    // 会话超时时间（秒）
+		MaxSessions      int      `yaml:"max_sessions" json:"max_sessions"`          // 最大会话数
+		AllowedRoles     []string `yaml:"allowed_roles" json:"allowed_roles"`         // 允许的角色
+		AllowedIPs       []string `yaml:"allowed_ips" json:"allowed_ips"`             // 允许的IP地址
+		RateLimitEnabled bool     `yaml:"rate_limit_enabled" json:"rate_limit_enabled"` // 是否启用速率限制
+		RateLimit        int      `yaml:"rate_limit" json:"rate_limit"`               // 速率限制（每分钟）
+		BanDuration      int      `yaml:"ban_duration" json:"ban_duration"`           // 封禁时长（秒）
+	} `yaml:"auth" json:"auth"`
+
+	// 功能配置
+	Features struct {
+		Position struct {
+			Enabled             bool    `yaml:"enabled" json:"enabled"`                       // 是否启用定位功能
+			MaxConcurrentTasks  int     `yaml:"max_concurrent_tasks" json:"max_concurrent_tasks"` // 最大并发任务数
+			DefaultTimeout      int     `yaml:"default_timeout" json:"default_timeout"`           // 默认超时时间（秒）
+			DefaultSpeed        float64 `yaml:"default_speed" json:"default_speed"`               // 默认速度
+			DefaultPrecision    float64 `yaml:"default_precision" json:"default_precision"`       // 默认精度
+			SafetyCheckEnabled  bool    `yaml:"safety_check_enabled" json:"safety_check_enabled"` // 是否启用安全检查
+			CollisionDetection  bool    `yaml:"collision_detection" json:"collision_detection"`   // 是否启用碰撞检测
+		} `yaml:"position" json:"position"`
+
+		RunningStatus struct {
+			Enabled            bool `yaml:"enabled" json:"enabled"`                     // 是否启用状态监控
+			DefaultInterval    int  `yaml:"default_interval" json:"default_interval"`     // 默认轮询间隔（秒）
+			MaxSessions        int  `yaml:"max_sessions" json:"max_sessions"`             // 最大会话数
+			MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"` // 最大历史记录数
+			DataRetention      int  `yaml:"data_retention" json:"data_retention"`         // 数据保留时间（小时）
+			EnableCompression  bool `yaml:"enable_compression" json:"enable_compression"`   // 是否启用压缩
+		} `yaml:"running_status" json:"running_status"`
+
+		HealthCheck struct {
+			Enabled           bool `yaml:"enabled" json:"enabled"`                     // 是否启用健康检查
+			DefaultInterval   int  `yaml:"default_interval" json:"default_interval"`     // 默认检查间隔（秒）
+			CheckTimeout      int  `yaml:"check_timeout" json:"check_timeout"`           // 检查超时时间（秒）
+			MaxHistoryRecords int  `yaml:"max_history_records" json:"max_history_records"` // 最大历史记录数
+			ConcurrentChecks  int  `yaml:"concurrent_checks" json:"concurrent_checks"`   // 并发检查数
+			RetryAttempts     int  `yaml:"retry_attempts" json:"retry_attempts"`         // 重试次数
+			RetryInterval     int  `yaml:"retry_interval" json:"retry_interval"`         // 重试间隔（秒）
+			EnableDetailedLogs bool `yaml:"enable_detailed_logs" json:"enable_detailed_logs"` // 是否启用详细日志
+		} `yaml:"health_check" json:"health_check"`
+
+		Diagnostics struct {
+			Enabled            bool `yaml:"enabled" json:"enabled"`                       // 是否启用诊断功能
+			MaxConcurrentTests int  `yaml:"max_concurrent_tests" json:"max_concurrent_tests"` // 最大并发测试数
+			DefaultTimeout     int  `yaml:"default_timeout" json:"default_timeout"`           // 默认超时时间（秒）
+			TestTimeout        int  `yaml:"test_timeout" json:"test_timeout"`                 // 单个测试超时时间（秒）
+			MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"`   // 最大历史记录数
+			EnableAutoRepair   bool `yaml:"enable_auto_repair" json:"enable_auto_repair"`     // 是否启用自动修复
+			EnableDeepScan     bool `yaml:"enable_deep_scan" json:"enable_deep_scan"`         // 是否启用深度扫描
+		} `yaml:"diagnostics" json:"diagnostics"`
+	} `yaml:"features" json:"features"`
+
+	// 端点配置
+	Endpoints struct {
+		Position       bool `yaml:"position" json:"position"`               // /ws/position
+		RunningStatus  bool `yaml:"running_status" json:"running_status"`    // /ws/running-status
+		HealthCheck    bool `yaml:"health_check" json:"health_check"`        // /ws/health
+		Diagnostics    bool `yaml:"diagnostics" json:"diagnostics"`          // /ws/diagnostics
+	} `yaml:"endpoints" json:"endpoints"`
+}
+
+// DefaultWebSocketConfig 返回默认配置
+func DefaultWebSocketConfig() *WebSocketConfig {
+	return &WebSocketConfig{
+		Enabled:       true,
+		Path:          "/ws",
+		MaxConnections: 1000,
+
+		ReadBufferSize:    1024,
+		WriteBufferSize:   1024,
+		PingInterval:      30 * time.Second,
+		PongWait:          60 * time.Second,
+		WriteWait:         10 * time.Second,
+		MaxMessageSize:    32768,
+		EnableCompression: true,
+
+		Auth: struct {
+			Enabled          bool     `yaml:"enabled" json:"enabled"`
+			TokenRequired    bool     `yaml:"token_required" json:"token_required"`
+			SessionTimeout   int      `yaml:"session_timeout" json:"session_timeout"`
+			MaxSessions      int      `yaml:"max_sessions" json:"max_sessions"`
+			AllowedRoles     []string `yaml:"allowed_roles" json:"allowed_roles"`
+			AllowedIPs       []string `yaml:"allowed_ips" json:"allowed_ips"`
+			RateLimitEnabled bool     `yaml:"rate_limit_enabled" json:"rate_limit_enabled"`
+			RateLimit        int      `yaml:"rate_limit" json:"rate_limit"`
+			BanDuration      int      `yaml:"ban_duration" json:"ban_duration"`
+		}{
+			Enabled:          true,
+			TokenRequired:    true,
+			SessionTimeout:   86400, // 24小时
+			MaxSessions:      1000,
+			AllowedRoles:     []string{"admin", "operator", "monitor"},
+			RateLimitEnabled: true,
+			RateLimit:        60,
+			BanDuration:      3600, // 1小时
+		},
+
+		Features: struct {
+			Position struct {
+				Enabled             bool    `yaml:"enabled" json:"enabled"`
+				MaxConcurrentTasks  int     `yaml:"max_concurrent_tasks" json:"max_concurrent_tasks"`
+				DefaultTimeout      int     `yaml:"default_timeout" json:"default_timeout"`
+				DefaultSpeed        float64 `yaml:"default_speed" json:"default_speed"`
+				DefaultPrecision    float64 `yaml:"default_precision" json:"default_precision"`
+				SafetyCheckEnabled  bool    `yaml:"safety_check_enabled" json:"safety_check_enabled"`
+				CollisionDetection  bool    `yaml:"collision_detection" json:"collision_detection"`
+			} `yaml:"position" json:"position"`
+
+			RunningStatus struct {
+				Enabled            bool `yaml:"enabled" json:"enabled"`
+				DefaultInterval    int  `yaml:"default_interval" json:"default_interval"`
+				MaxSessions        int  `yaml:"max_sessions" json:"max_sessions"`
+				MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"`
+				DataRetention      int  `yaml:"data_retention" json:"data_retention"`
+				EnableCompression  bool `yaml:"enable_compression" json:"enable_compression"`
+			} `yaml:"running_status" json:"running_status"`
+
+			HealthCheck struct {
+				Enabled           bool `yaml:"enabled" json:"enabled"`
+				DefaultInterval   int  `yaml:"default_interval" json:"default_interval"`
+				CheckTimeout      int  `yaml:"check_timeout" json:"check_timeout"`
+				MaxHistoryRecords int  `yaml:"max_history_records" json:"max_history_records"`
+				ConcurrentChecks  int  `yaml:"concurrent_checks" json:"concurrent_checks"`
+				RetryAttempts     int  `yaml:"retry_attempts" json:"retry_attempts"`
+				RetryInterval     int  `yaml:"retry_interval" json:"retry_interval"`
+				EnableDetailedLogs bool `yaml:"enable_detailed_logs" json:"enable_detailed_logs"`
+			} `yaml:"health_check" json:"health_check"`
+
+			Diagnostics struct {
+				Enabled            bool `yaml:"enabled" json:"enabled"`
+				MaxConcurrentTests int  `yaml:"max_concurrent_tests" json:"max_concurrent_tests"`
+				DefaultTimeout     int  `yaml:"default_timeout" json:"default_timeout"`
+				TestTimeout        int  `yaml:"test_timeout" json:"test_timeout"`
+				MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"`
+				EnableAutoRepair   bool `yaml:"enable_auto_repair" json:"enable_auto_repair"`
+				EnableDeepScan     bool `yaml:"enable_deep_scan" json:"enable_deep_scan"`
+			} `yaml:"diagnostics" json:"diagnostics"`
+		}{
+			Position: struct {
+				Enabled             bool    `yaml:"enabled" json:"enabled"`
+				MaxConcurrentTasks  int     `yaml:"max_concurrent_tasks" json:"max_concurrent_tasks"`
+				DefaultTimeout      int     `yaml:"default_timeout" json:"default_timeout"`
+				DefaultSpeed        float64 `yaml:"default_speed" json:"default_speed"`
+				DefaultPrecision    float64 `yaml:"default_precision" json:"default_precision"`
+				SafetyCheckEnabled  bool    `yaml:"safety_check_enabled" json:"safety_check_enabled"`
+				CollisionDetection  bool    `yaml:"collision_detection" json:"collision_detection"`
+			}{
+				Enabled:             true,
+				MaxConcurrentTasks:  10,
+				DefaultTimeout:      300,
+				DefaultSpeed:        100.0,
+				DefaultPrecision:    0.1,
+				SafetyCheckEnabled:  true,
+				CollisionDetection:  true,
+			},
+
+			RunningStatus: struct {
+				Enabled            bool `yaml:"enabled" json:"enabled"`
+				DefaultInterval    int  `yaml:"default_interval" json:"default_interval"`
+				MaxSessions        int  `yaml:"max_sessions" json:"max_sessions"`
+				MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"`
+				DataRetention      int  `yaml:"data_retention" json:"data_retention"`
+				EnableCompression  bool `yaml:"enable_compression" json:"enable_compression"`
+			}{
+				Enabled:            true,
+				DefaultInterval:    30,
+				MaxSessions:        100,
+				MaxHistoryRecords:  1000,
+				DataRetention:      24,
+				EnableCompression:  true,
+			},
+
+			HealthCheck: struct {
+				Enabled           bool `yaml:"enabled" json:"enabled"`
+				DefaultInterval   int  `yaml:"default_interval" json:"default_interval"`
+				CheckTimeout      int  `yaml:"check_timeout" json:"check_timeout"`
+				MaxHistoryRecords int  `yaml:"max_history_records" json:"max_history_records"`
+				ConcurrentChecks  int  `yaml:"concurrent_checks" json:"concurrent_checks"`
+				RetryAttempts     int  `yaml:"retry_attempts" json:"retry_attempts"`
+				RetryInterval     int  `yaml:"retry_interval" json:"retry_interval"`
+				EnableDetailedLogs bool `yaml:"enable_detailed_logs" json:"enable_detailed_logs"`
+			}{
+				Enabled:           true,
+				DefaultInterval:   60,
+				CheckTimeout:      30,
+				MaxHistoryRecords: 1000,
+				ConcurrentChecks:  10,
+				RetryAttempts:     3,
+				RetryInterval:     5,
+				EnableDetailedLogs: true,
+			},
+
+			Diagnostics: struct {
+				Enabled            bool `yaml:"enabled" json:"enabled"`
+				MaxConcurrentTests int  `yaml:"max_concurrent_tests" json:"max_concurrent_tests"`
+				DefaultTimeout     int  `yaml:"default_timeout" json:"default_timeout"`
+				TestTimeout        int  `yaml:"test_timeout" json:"test_timeout"`
+				MaxHistoryRecords  int  `yaml:"max_history_records" json:"max_history_records"`
+				EnableAutoRepair   bool `yaml:"enable_auto_repair" json:"enable_auto_repair"`
+				EnableDeepScan     bool `yaml:"enable_deep_scan" json:"enable_deep_scan"`
+			}{
+				Enabled:            true,
+				MaxConcurrentTests: 5,
+				DefaultTimeout:     300,
+				TestTimeout:        60,
+				MaxHistoryRecords:  500,
+				EnableAutoRepair:   true,
+				EnableDeepScan:     true,
+			},
+		},
+
+		Endpoints: struct {
+			Position       bool `yaml:"position" json:"position"`
+			RunningStatus  bool `yaml:"running_status" json:"running_status"`
+			HealthCheck    bool `yaml:"health_check" json:"health_check"`
+			Diagnostics    bool `yaml:"diagnostics" json:"diagnostics"`
+		}{
+			Position:       true,
+			RunningStatus:  true,
+			HealthCheck:    true,
+			Diagnostics:    true,
+		},
+	}
+}
+
+// ToAuthConfig 转换为认证配置
+func (c *WebSocketConfig) ToAuthConfig() *AuthConfig {
+	return &AuthConfig{
+		Enabled:          c.Auth.Enabled,
+		TokenRequired:    c.Auth.TokenRequired,
+		SessionTimeout:   time.Duration(c.Auth.SessionTimeout) * time.Second,
+		MaxSessions:      c.Auth.MaxSessions,
+		AllowedRoles:     c.Auth.AllowedRoles,
+		AllowedIPs:       c.Auth.AllowedIPs,
+		RateLimitEnabled: c.Auth.RateLimitEnabled,
+		RateLimit:        c.Auth.RateLimit,
+		BanDuration:      time.Duration(c.Auth.BanDuration) * time.Second,
+	}
+}
+
+// ToEnhancedHandlerConfig 转换为增强处理器配置
+func (c *WebSocketConfig) ToEnhancedHandlerConfig() *EnhancedHandlerConfig {
+	endpoints := make([]string, 0)
+	if c.Endpoints.Position {
+		endpoints = append(endpoints, "position")
+	}
+	if c.Endpoints.RunningStatus {
+		endpoints = append(endpoints, "status")
+	}
+	if c.Endpoints.HealthCheck {
+		endpoints = append(endpoints, "health")
+	}
+	if c.Endpoints.Diagnostics {
+		endpoints = append(endpoints, "diagnostics")
+	}
+
+	return &EnhancedHandlerConfig{
+		Enabled:           c.Enabled,
+		EnableAuth:        c.Auth.Enabled,
+		EnableMetrics:     true,
+		Endpoints:         endpoints,
+		ReadBufferSize:    c.ReadBufferSize,
+		WriteBufferSize:   c.WriteBufferSize,
+		PingInterval:      c.PingInterval,
+		PongWait:          c.PongWait,
+		WriteWait:         c.WriteWait,
+		MaxMessageSize:    c.MaxMessageSize,
+		EnableCompression: c.EnableCompression,
+	}
+}
+
+// ToPositionConfig 转换为定位配置
+func (c *WebSocketConfig) ToPositionConfig() *PositionConfig {
+	return &PositionConfig{
+		MaxConcurrentTasks: c.Features.Position.MaxConcurrentTasks,
+		DefaultTimeout:     time.Duration(c.Features.Position.DefaultTimeout) * time.Second,
+		DefaultSpeed:       c.Features.Position.DefaultSpeed,
+		DefaultPrecision:   c.Features.Position.DefaultPrecision,
+		SafetyCheckEnabled: c.Features.Position.SafetyCheckEnabled,
+		CollisionDetection: c.Features.Position.CollisionDetection,
+	}
+}
+
+// ToStatusConfig 转换为状态监控配置
+func (c *WebSocketConfig) ToStatusConfig() *StatusConfig {
+	return &StatusConfig{
+		DefaultInterval:   time.Duration(c.Features.RunningStatus.DefaultInterval) * time.Second,
+		MaxSessions:       c.Features.RunningStatus.MaxSessions,
+		MaxHistoryRecords: c.Features.RunningStatus.MaxHistoryRecords,
+		DataRetention:     time.Duration(c.Features.RunningStatus.DataRetention) * time.Hour,
+		EnableCompression: c.Features.RunningStatus.EnableCompression,
+	}
+}
+
+// ToHealthConfig 转换为健康检查配置
+func (c *WebSocketConfig) ToHealthConfig() *HealthConfig {
+	return &HealthConfig{
+		DefaultInterval:    time.Duration(c.Features.HealthCheck.DefaultInterval) * time.Second,
+		CheckTimeout:       time.Duration(c.Features.HealthCheck.CheckTimeout) * time.Second,
+		MaxHistoryRecords:  c.Features.HealthCheck.MaxHistoryRecords,
+		ConcurrentChecks:   c.Features.HealthCheck.ConcurrentChecks,
+		RetryAttempts:      c.Features.HealthCheck.RetryAttempts,
+		RetryInterval:      time.Duration(c.Features.HealthCheck.RetryInterval) * time.Second,
+		EnableDetailedLogs: c.Features.HealthCheck.EnableDetailedLogs,
+	}
+}
+
+// ToDiagnosticsConfig 转换为诊断配置
+func (c *WebSocketConfig) ToDiagnosticsConfig() *DiagnosticsConfig {
+	return &DiagnosticsConfig{
+		MaxConcurrentTests: c.Features.Diagnostics.MaxConcurrentTests,
+		DefaultTimeout:     time.Duration(c.Features.Diagnostics.DefaultTimeout) * time.Second,
+		TestTimeout:        time.Duration(c.Features.Diagnostics.TestTimeout) * time.Second,
+		MaxHistoryRecords:  c.Features.Diagnostics.MaxHistoryRecords,
+		EnableAutoRepair:   c.Features.Diagnostics.EnableAutoRepair,
+		EnableDeepScan:     c.Features.Diagnostics.EnableDeepScan,
+	}
+}

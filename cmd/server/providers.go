@@ -15,7 +15,9 @@ import (
 	operatorservice "go-backend/internal/domain/operator/service"
 	systemservice "go-backend/internal/domain/system/service"
 	taskservice "go-backend/internal/domain/task/service"
+	warehouserepository "go-backend/internal/domain/warehouse/repository"
 	warehouseservice "go-backend/internal/domain/warehouse/service"
+	wmsrepository "go-backend/internal/domain/wms/repository"
 	workflowservice "go-backend/internal/domain/workflow/service"
 	// orderservice "go-backend/internal/domain/order/service" // 暂时禁用
 
@@ -117,6 +119,10 @@ func ProvideHandlers(
 	systemConfigService *appservices.SystemConfigService,
 	plcMonitoringService *appservices.PLCMonitoringService,
 	alarmManagementService *appservices.AlarmManagementService,
+	permissionService *appservices.PermissionService,
+	gridRepository warehouserepository.GridRepository,
+	inventoryRepository warehouserepository.InventoryRepository,
+	wmsItemRepository wmsrepository.WMSItemRepository,
 ) []types.Handler {
 	// 创建审计组件
 	auditService, queryService, _, _ := ProvideAuditComponents(db, logger)
@@ -127,6 +133,9 @@ func ProvideHandlers(
 	// 创建多设备通信管理器
 	deviceManager := ProvideDeviceManager(logger)
 
+	// 创建架构优化组件（简化版本，暂不集成到处理器中）
+	// TODO: 后续添加监控和追踪处理器
+
 	trayStore, err := appservices.NewGormTrayStore(gormDB)
 	if err != nil {
 		logger.Warn("init tray store failed", err)
@@ -135,7 +144,21 @@ func ProvideHandlers(
 	trayCapabilityService := appservices.NewTrayCapabilityService(configService, trayStore)
 	machineCapabilityService := appservices.NewMachineCapabilityService(configService)
 
-	return []types.Handler{
+	// 创建WebSocket管理器 (暂时简化)
+	/*
+	wsConfig := &websocket.Config{
+		MaxConnections:       1000,
+		MaxGroupSize:         100,
+		SessionTimeout:       24 * time.Hour,
+		HeartbeatInterval:    30 * time.Second,
+		MetricsUpdateInterval: 60 * time.Second,
+		EnableMetrics:        true,
+		EnableHeartbeat:      true,
+	}
+	wsManager := websocket.NewManager(wsHub, wsConfig)
+	*/
+
+	handlerList := []types.Handler{
 		handlers.NewConfigHandler(configService, logger),
 		handlers.NewAuthHandler(authService, logger),
 		handlers.NewMachineHandler(machineService, logger, configService, machineCapabilityService),
@@ -144,6 +167,8 @@ func ProvideHandlers(
 		handlers.NewSystemHandler(containerSvc, logger, wsHub),
 		handlers.NewHealthHandler(registry, logger),
 		handlers.NewWebSocketHandler(wsHub, logger),
+		// WebSocket高级功能处理器 (暂时禁用)
+		// handlers.NewEnhancedWebSocketHandler(wsHub, wsManager, logger),
 		handlers.NewTrayHandler(logger, configService, trayCapabilityService),
 		// 使用新的审计处理器替换简单的操作日志处理器
 		handlers.NewAuditHandler(queryService, auditService, logger),
@@ -163,7 +188,13 @@ func ProvideHandlers(
 		handlers.NewSystemConfigV2Handler(systemConfigService),
 		handlers.NewPLCMonitoringHandler(plcMonitoringService),
 		handlers.NewAlarmV2Handler(alarmManagementService),
+		// Permission System Handlers (暂时禁用)
+		// handlers.NewPermissionHandler(permissionService, logger),
+		handlers.NewQueueHandler(instructionProcessingService, logger),
+		handlers.NewWMSIntegrationHandler(logger, gridRepository, inventoryRepository, wmsItemRepository),
 	}
+
+	return handlerList
 }
 
 // ProvideRouter 提供路由器

@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VLM HMI WebSocket 高级功能测试客户端</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .section {
+            margin-bottom: 30px;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        .section h3 {
+            margin-top: 0;
+            color: #333;
+        }
+        .connection-status {
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-weight: bold;
+        }
+        .connected {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .disconnected {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        .button:hover {
+            background-color: #0056b3;
+        }
+        .button.danger {
+            background-color: #dc3545;
+        }
+        .button.danger:hover {
+            background-color: #c82333;
+        }
+        .button.success {
+            background-color: #28a745;
+        }
+        .button.success:hover {
+            background-color: #218838;
+        }
+        input, select, textarea {
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            margin: 5px;
+            width: 200px;
+        }
+        textarea {
+            width: 100%;
+            height: 100px;
+            resize: vertical;
+        }
+        .log-container {
+            background-color: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
+            padding: 10px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .log-entry {
+            margin-bottom: 5px;
+            padding: 2px 5px;
+            border-radius: 2px;
+        }
+        .log-entry.sent {
+            background-color: #d1ecf1;
+            color: #0c5460;
+        }
+        .log-entry.received {
+            background-color: #d4edda;
+            color: #155724;
+        }
+        .log-entry.error {
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 768px) {
+            .grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>VLM HMI WebSocket 高级功能测试客户端</h1>
+
+        <!-- 连接状态 -->
+        <div id="connectionStatus" class="connection-status disconnected">
+            未连接
+        </div>
+
+        <!-- 连接配置 -->
+        <div class="section">
+            <h3>连接配置</h3>
+            <div>
+                <label>WebSocket端点:</label>
+                <select id="endpoint">
+                    <option value="/ws">基础WebSocket (/ws)</option>
+                    <option value="/ws/position">手动定位 (/ws/position)</option>
+                    <option value="/ws/status">运行状态 (/ws/status)</option>
+                    <option value="/ws/health">健康检查 (/ws/health)</option>
+                    <option value="/ws/diagnostics">设备诊断 (/ws/diagnostics)</option>
+                </select>
+            </div>
+            <div>
+                <label>设备ID (仅限某些端点):</label>
+                <input type="text" id="deviceId" placeholder="device_001" value="device_001">
+            </div>
+            <div>
+                <label>认证令牌 (可选):</label>
+                <input type="text" id="token" placeholder="Bearer token...">
+            </div>
+            <div>
+                <label>更新间隔 (仅限状态端点):</label>
+                <input type="number" id="interval" value="30" min="1" max="300">
+                <span>秒</span>
+            </div>
+            <button class="button" onclick="connect()">连接</button>
+            <button class="button danger" onclick="disconnect()">断开连接</button>
+        </div>
+
+        <!-- 手动定位功能 -->
+        <div class="section">
+            <h3>手动定位功能</h3>
+            <div>
+                <label>目标X坐标:</label>
+                <input type="number" id="targetX" value="100" step="0.1">
+            </div>
+            <div>
+                <label>目标Y坐标:</label>
+                <input type="number" id="targetY" value="200" step="0.1">
+            </div>
+            <div>
+                <label>目标Z坐标:</label>
+                <input type="number" id="targetZ" value="50" step="0.1">
+            </div>
+            <div>
+                <label>移动速度:</label>
+                <input type="number" id="speed" value="1.0" step="0.1" min="0.1" max="10.0">
+            </div>
+            <div>
+                <label>精度要求:</label>
+                <input type="number" id="precision" value="0.1" step="0.01" min="0.01">
+            </div>
+            <div>
+                <label>超时时间(秒):</label>
+                <input type="number" id="timeout" value="60" min="1" max="300">
+            </div>
+            <div>
+                <input type="checkbox" id="forceMove"> 强制移动
+                <input type="checkbox" id="autoReturn"> 自动返回原位
+            </div>
+            <button class="button success" onclick="moveToPosition()">开始定位</button>
+            <button class="button danger" onclick="stopPositioning()">停止定位</button>
+        </div>
+
+        <!-- 状态监控功能 -->
+        <div class="section">
+            <h3>状态监控功能</h3>
+            <div>
+                <label>监控设备:</label>
+                <input type="text" id="monitorDeviceId" placeholder="device_001" value="device_001">
+                <button class="button" onclick="subscribeDeviceStatus()">订阅设备状态</button>
+                <button class="button" onclick="unsubscribeDeviceStatus()">取消订阅</button>
+            </div>
+            <div>
+                <label>监控指标:</label>
+                <div>
+                    <input type="checkbox" id="monitorCPU" checked> CPU使用率
+                    <input type="checkbox" id="monitorMemory" checked> 内存使用率
+                    <input type="checkbox" id="monitorDisk"> 磁盘使用率
+                    <input type="checkbox" id="monitorNetwork"> 网络状态
+                </div>
+            </div>
+            <button class="button" onclick="requestSystemStatus()">请求系统状态</button>
+            <button class="button" onclick="requestPerformanceMetrics()">请求性能指标</button>
+        </div>
+
+        <!-- 健康检查功能 -->
+        <div class="section">
+            <h3>健康检查功能</h3>
+            <div>
+                <label>检查类型:</label>
+                <select id="checkType">
+                    <option value="basic">基础检查</option>
+                    <option value="full">完整检查</option>
+                    <option value="custom">自定义检查</option>
+                </select>
+            </div>
+            <div>
+                <label>检查组件 (逗号分隔):</label>
+                <input type="text" id="checkComponents" placeholder="database,plc,websocket">
+            </div>
+            <div>
+                <label>检查间隔(秒):</label>
+                <input type="number" id="checkInterval" value="60" min="10" max="3600">
+            </div>
+            <button class="button" onclick="startHealthCheck()">开始健康检查</button>
+            <button class="button danger" onclick="stopHealthCheck()">停止健康检查</button>
+        </div>
+
+        <!-- 设备诊断功能 -->
+        <div class="section">
+            <h3>设备诊断功能</h3>
+            <div>
+                <label>诊断设备:</label>
+                <input type="text" id="diagnosticDeviceId" placeholder="device_001" value="device_001">
+            </div>
+            <div>
+                <label>诊断类型:</label>
+                <select id="diagnosticType">
+                    <option value="basic">基础诊断</option>
+                    <option value="comprehensive">综合诊断</option>
+                    <option value="performance">性能诊断</option>
+                    <option value="safety">安全诊断</option>
+                </select>
+            </div>
+            <div>
+                <input type="checkbox" id="deepScan"> 深度扫描
+                <input type="checkbox" id="autoRepair"> 自动修复
+                <input type="checkbox" id="exportReport"> 导出报告
+            </div>
+            <button class="button" onclick="startDiagnostics()">开始诊断</button>
+            <button class="button" onclick="getDiagnosticReport()">获取诊断报告</button>
+        </div>
+
+        <!-- 消息日志 -->
+        <div class="section">
+            <h3>消息日志</h3>
+            <button class="button" onclick="clearLog()">清空日志</button>
+            <button class="button" onclick="exportLog()">导出日志</button>
+            <div id="logContainer" class="log-container"></div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let messageCount = 0;
+        const maxLogEntries = 1000;
+
+        // 连接WebSocket
+        function connect() {
+            const endpoint = document.getElementById('endpoint').value;
+            const deviceId = document.getElementById('deviceId').value;
+            const token = document.getElementById('token').value;
+            const interval = document.getElementById('interval').value;
+
+            let url = `ws://localhost:8080${endpoint}?`;
+            if (deviceId) url += `deviceId=${deviceId}&`;
+            if (token) url += `token=${encodeURIComponent(token)}&`;
+            if (interval && endpoint === '/ws/status') url += `interval=${interval}&`;
+
+            url = url.slice(0, -1); // 移除最后的&或?
+
+            try {
+                ws = new WebSocket(url);
+
+                ws.onopen = function(event) {
+                    updateConnectionStatus(true);
+                    addLog('WebSocket连接已建立', 'success');
+
+                    // 发送连接确认消息
+                    if (endpoint !== '/ws') {
+                        ws.send(JSON.stringify({
+                            type: 'connect',
+                            timestamp: Date.now(),
+                            clientId: generateClientId()
+                        }));
+                    }
+                };
+
+                ws.onmessage = function(event) {
+                    try {
+                        const message = JSON.parse(event.data);
+                        addLog('收到消息: ' + JSON.stringify(message, null, 2), 'received');
+                        handleMessage(message);
+                    } catch (e) {
+                        addLog('收到非JSON消息: ' + event.data, 'received');
+                    }
+                };
+
+                ws.onerror = function(error) {
+                    addLog('WebSocket错误: ' + error, 'error');
+                    updateConnectionStatus(false);
+                };
+
+                ws.onclose = function(event) {
+                    addLog('WebSocket连接已关闭 (代码: ' + event.code + ', 原因: ' + event.reason + ')', 'error');
+                    updateConnectionStatus(false);
+                };
+
+            } catch (error) {
+                addLog('连接失败: ' + error.message, 'error');
+                updateConnectionStatus(false);
+            }
+        }
+
+        // 断开连接
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        }
+
+        // 更新连接状态
+        function updateConnectionStatus(connected) {
+            const statusElement = document.getElementById('connectionStatus');
+            if (connected) {
+                statusElement.className = 'connection-status connected';
+                statusElement.textContent = '已连接';
+            } else {
+                statusElement.className = 'connection-status disconnected';
+                statusElement.textContent = '未连接';
+            }
+        }
+
+        // 处理收到的消息
+        function handleMessage(message) {
+            switch (message.type) {
+                case 'position_status':
+                    updatePositionStatus(message.data);
+                    break;
+                case 'running_status':
+                    updateRunningStatus(message.data);
+                    break;
+                case 'health_result':
+                    updateHealthStatus(message.data);
+                    break;
+                case 'diagnostics_result':
+                    updateDiagnosticsStatus(message.data);
+                    break;
+                case 'error':
+                    addLog('服务器错误: ' + message.data.message, 'error');
+                    break;
+                default:
+                    // 通用消息处理
+                    break;
+            }
+        }
+
+        // 手动定位功能
+        function moveToPosition() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'position',
+                action: 'move',
+                params: {
+                    deviceId: document.getElementById('deviceId').value,
+                    targetX: parseFloat(document.getElementById('targetX').value),
+                    targetY: parseFloat(document.getElementById('targetY').value),
+                    targetZ: parseFloat(document.getElementById('targetZ').value),
+                    speed: parseFloat(document.getElementById('speed').value),
+                    precision: parseFloat(document.getElementById('precision').value),
+                    timeout: parseInt(document.getElementById('timeout').value),
+                    forceMove: document.getElementById('forceMove').checked,
+                    autoReturn: document.getElementById('autoReturn').checked
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('发送定位请求: ' + JSON.stringify(request, null, 2), 'sent');
+        }
+
+        function stopPositioning() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'position',
+                action: 'stop',
+                params: {
+                    deviceId: document.getElementById('deviceId').value
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('发送停止定位请求', 'sent');
+        }
+
+        // 状态监控功能
+        function subscribeDeviceStatus() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'running_status',
+                action: 'subscribe',
+                params: {
+                    deviceIds: [document.getElementById('monitorDeviceId').value],
+                    metrics: getSelectedMetrics(),
+                    interval: 30
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('订阅设备状态', 'sent');
+        }
+
+        function unsubscribeDeviceStatus() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'running_status',
+                action: 'unsubscribe',
+                params: {
+                    deviceIds: [document.getElementById('monitorDeviceId').value]
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('取消订阅设备状态', 'sent');
+        }
+
+        function requestSystemStatus() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'running_status',
+                action: 'get_system_status',
+                params: {}
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('请求系统状态', 'sent');
+        }
+
+        function requestPerformanceMetrics() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'running_status',
+                action: 'get_performance_metrics',
+                params: {}
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('请求性能指标', 'sent');
+        }
+
+        // 健康检查功能
+        function startHealthCheck() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'health_check',
+                action: 'start',
+                params: {
+                    checkType: document.getElementById('checkType').value,
+                    components: document.getElementById('checkComponents').value.split(',').map(c => c.trim()),
+                    interval: parseInt(document.getElementById('checkInterval').value)
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('开始健康检查', 'sent');
+        }
+
+        function stopHealthCheck() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'health_check',
+                action: 'stop',
+                params: {}
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('停止健康检查', 'sent');
+        }
+
+        // 设备诊断功能
+        function startDiagnostics() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'diagnostics',
+                action: 'start',
+                params: {
+                    deviceId: document.getElementById('diagnosticDeviceId').value,
+                    testType: document.getElementById('diagnosticType').value,
+                    deepScan: document.getElementById('deepScan').checked,
+                    autoRepair: document.getElementById('autoRepair').checked,
+                    exportReport: document.getElementById('exportReport').checked
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('开始设备诊断', 'sent');
+        }
+
+        function getDiagnosticReport() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addLog('WebSocket未连接', 'error');
+                return;
+            }
+
+            const request = {
+                type: 'diagnostics',
+                action: 'get_report',
+                params: {
+                    deviceId: document.getElementById('diagnosticDeviceId').value
+                }
+            };
+
+            ws.send(JSON.stringify(request));
+            addLog('获取诊断报告', 'sent');
+        }
+
+        // 辅助函数
+        function getSelectedMetrics() {
+            const metrics = [];
+            if (document.getElementById('monitorCPU').checked) metrics.push('cpu');
+            if (document.getElementById('monitorMemory').checked) metrics.push('memory');
+            if (document.getElementById('monitorDisk').checked) metrics.push('disk');
+            if (document.getElementById('monitorNetwork').checked) metrics.push('network');
+            return metrics;
+        }
+
+        function generateClientId() {
+            return 'client_' + Math.random().toString(36).substr(2, 9);
+        }
+
+        function updatePositionStatus(data) {
+            // 更新定位状态显示
+            if (data.progress !== undefined) {
+                addLog(`定位进度: ${(data.progress * 100).toFixed(1)}%`, 'received');
+            }
+            if (data.currentPos) {
+                addLog(`当前位置: X=${data.currentPos.x}, Y=${data.currentPos.y}, Z=${data.currentPos.z}`, 'received');
+            }
+        }
+
+        function updateRunningStatus(data) {
+            // 更新运行状态显示
+            if (data.systemStatus) {
+                addLog(`系统状态: ${data.systemStatus.status}`, 'received');
+            }
+            if (data.devices && data.devices.length > 0) {
+                data.devices.forEach(device => {
+                    addLog(`设备 ${device.deviceId}: ${device.status}`, 'received');
+                });
+            }
+        }
+
+        function updateHealthStatus(data) {
+            // 更新健康状态显示
+            if (data.overall) {
+                addLog(`健康状态: ${data.overall}`, 'received');
+            }
+            if (data.components) {
+                Object.entries(data.components).forEach(([name, health]) => {
+                    addLog(`组件 ${name}: ${health.status} (响应时间: ${health.response}ms)`, 'received');
+                });
+            }
+        }
+
+        function updateDiagnosticsStatus(data) {
+            // 更新诊断状态显示
+            if (data.progress !== undefined) {
+                addLog(`诊断进度: ${(data.progress * 100).toFixed(1)}%`, 'received');
+            }
+            if (data.results && data.results.length > 0) {
+                data.results.forEach(result => {
+                    addLog(`测试 ${result.testName}: ${result.status} (评分: ${result.score})`, 'received');
+                });
+            }
+        }
+
+        // 日志功能
+        function addLog(message, type) {
+            const logContainer = document.getElementById('logContainer');
+            const logEntry = document.createElement('div');
+            logEntry.className = 'log-entry ' + type;
+
+            const timestamp = new Date().toLocaleTimeString();
+            logEntry.textContent = `[${timestamp}] ${message}`;
+
+            logContainer.appendChild(logEntry);
+            logContainer.scrollTop = logContainer.scrollHeight;
+
+            // 限制日志条目数量
+            if (logContainer.children.length > maxLogEntries) {
+                logContainer.removeChild(logContainer.firstChild);
+            }
+
+            messageCount++;
+        }
+
+        function clearLog() {
+            const logContainer = document.getElementById('logContainer');
+            logContainer.innerHTML = '';
+            messageCount = 0;
+            addLog('日志已清空', 'success');
+        }
+
+        function exportLog() {
+            const logContainer = document.getElementById('logContainer');
+            const logText = Array.from(logContainer.children).map(entry => entry.textContent).join('\n');
+
+            const blob = new Blob([logText], { type: 'text/plain' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `websocket_log_${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.txt`;
+            a.click();
+            window.URL.revokeObjectURL(url);
+
+            addLog('日志已导出', 'success');
+        }
+
+        // 页面加载完成后的初始化
+        window.onload = function() {
+            addLog('WebSocket测试客户端已加载', 'success');
+            addLog('请选择WebSocket端点并点击连接按钮开始测试', 'info');
+        };
+
+        // 页面关闭时断开连接
+        window.onbeforeunload = function() {
+            if (ws) {
+                ws.close();
+            }
+        };
+    </script>
+</body>
+</html>

@@ -1,0 +1,638 @@
+package websocket
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"go-backend/internal/shared/types"
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+)
+
+// EnhancedWebSocketHandler 增强的WebSocket处理器
+type EnhancedWebSocketHandler struct {
+	hub      *Hub
+	manager  *Manager
+	auth     *AuthMiddleware
+	logger   types.Logger
+	config   *EnhancedHandlerConfig
+
+	// 功能处理器
+	positionHandler    *PositionHandler
+	statusHandler      *RunningStatusHandler
+	healthHandler      *HealthCheckHandler
+	diagnosticsHandler *DiagnosticsHandler
+
+	// 会话管理
+	sessions map[string]*EnhancedSession
+	mutex    sync.RWMutex
+}
+
+// EnhancedHandlerConfig 增强处理器配置
+type EnhancedHandlerConfig struct {
+	Enabled      bool     `json:"enabled"`       // 是否启用增强功能
+	EnableAuth   bool     `json:"enableAuth"`    // 是否启用认证
+	EnableMetrics bool    `json:"enableMetrics"` // 是否启用指标收集
+	Endpoints    []string `json:"endpoints"`     // 启用的端点
+
+	// 性能配置
+	ReadBufferSize    int           `json:"readBufferSize"`    // 读缓冲区大小
+	WriteBufferSize   int           `json:"writeBufferSize"`   // 写缓冲区大小
+	PingInterval      time.Duration `json:"pingInterval"`      // 心跳间隔
+	PongWait          time.Duration `json:"pongWait"`          // 等待pong超时
+	WriteWait         time.Duration `json:"writeWait"`         // 写入超时
+	MaxMessageSize    int64         `json:"maxMessageSize"`    // 最大消息大小
+	EnableCompression bool          `json:"enableCompression"` // 是否启用压缩
+}
+
+// EnhancedSession 增强会话
+type EnhancedSession struct {
+	SessionID    string                 `json:"sessionId"`    // 会话ID
+	ClientID     string                 `json:"clientId"`     // 客户端ID
+	AuthSession  *AuthSession           `json:"authSession"`  // 认证会话
+	ClientType   string                 `json:"clientType"`   // 客户端类型
+	Subscriptions map[string]bool       `json:"subscriptions"` // 订阅列表
+	LastPing     time.Time              `json:"lastPing"`     // 最后ping时间
+	RequestQueue map[string]*PendingRequest `json:"requestQueue"` // 请求队列
+	CreatedAt    time.Time              `json:"createdAt"`    // 创建时间
+	LastActivity time.Time              `json:"lastActivity"` // 最后活动时间
+	Metadata     map[string]interface{} `json:"metadata"`     // 元数据
+}
+
+// PendingRequest 待处理请求
+type PendingRequest struct {
+	RequestID   string      `json:"requestId"`   // 请求ID
+	MessageType string      `json:"messageType"` // 消息类型
+	Data        interface{} `json:"data"`        // 请求数据
+	Timestamp   time.Time   `json:"timestamp"`   // 请求时间
+	Timeout     time.Time   `json:"timeout"`     // 超时时间
+	Callback    chan *WSResponse `json:"-"`      // 回调通道
+}
+
+// NewEnhancedWebSocketHandler 创建增强的WebSocket处理器
+func NewEnhancedWebSocketHandler(
+	hub *Hub,
+	manager *Manager,
+	auth *AuthMiddleware,
+	logger types.Logger,
+	config *EnhancedHandlerConfig,
+) *EnhancedWebSocketHandler {
+	if config == nil {
+		config = &EnhancedHandlerConfig{
+			Enabled:           true,
+			EnableAuth:        true,
+			EnableMetrics:     true,
+			Endpoints:         []string{"position", "status", "health", "diagnostics"},
+			ReadBufferSize:    1024,
+			WriteBufferSize:   1024,
+			PingInterval:      30 * time.Second,
+			PongWait:          60 * time.Second,
+			WriteWait:         10 * time.Second,
+			MaxMessageSize:    32768,
+			EnableCompression: true,
+		}
+	}
+
+	handler := &EnhancedWebSocketHandler{
+		hub:      hub,
+		manager:  manager,
+		auth:     auth,
+		logger:   logger,
+		config:   config,
+		sessions: make(map[string]*EnhancedSession),
+	}
+
+	// 初始化功能处理器
+	handler.initializeHandlers()
+
+	// 启动后台任务
+	go handler.requestTimeoutChecker()
+	go handler.metricsCollector()
+
+	return handler
+}
+
+// RegisterRoutes 注册增强WebSocket路由
+func (h *EnhancedWebSocketHandler) RegisterRoutes(group types.RouteGroup) {
+	if !h.config.Enabled {
+		return
+	}
+
+	// 基础WebSocket端点
+	group.GET("/ws", h.HandleEnhancedWebSocket)
+
+	// 专用功能端点
+	wsGroup := group.Group("/ws")
+
+	if h.isEndpointEnabled("position") {
+		wsGroup.GET("/position", h.HandlePositionWebSocket)
+	}
+
+	if h.isEndpointEnabled("status") {
+		wsGroup.GET("/running-status", h.HandleRunningStatusWebSocket)
+	}
+
+	if h.isEndpointEnabled("health") {
+		wsGroup.GET("/health", h.HandleHealthCheckWebSocket)
+	}
+
+	if h.isEndpointEnabled("diagnostics") {
+		wsGroup.GET("/diagnostics", h.HandleDiagnosticsWebSocket)
+	}
+
+	// 管理端点
+	wsGroup.GET("/sessions", h.GetActiveSessions)
+	wsGroup.DELETE("/sessions/:sessionId", h.CloseSession)
+	wsGroup.POST("/broadcast", h.BroadcastMessage)
+}
+
+// HandleEnhancedWebSocket 处理增强的WebSocket连接
+func (h *EnhancedWebSocketHandler) HandleEnhancedWebSocket(c *gin.Context) {
+	h.logger.Info("增强WebSocket连接请求", map[string]interface{}{
+		"client_ip":   c.ClientIP(),
+		"user_agent":  c.GetHeader("User-Agent"),
+		"client_type": c.Query("type"),
+	})
+
+	// 创建增强的WebSocket升级器
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			return true // 生产环境中应该限制来源
+		},
+		ReadBufferSize:  h.config.ReadBufferSize,
+		WriteBufferSize: h.config.WriteBufferSize,
+		EnableCompression: h.config.EnableCompression,
+	}
+
+	// 升级连接
+	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		h.logger.Error("WebSocket升级失败", map[string]interface{}{"error": err.Error()})
+		return
+	}
+
+	// 生成客户端ID
+	clientID := generateClientID()
+
+	// 认证连接
+	authResult := h.auth.AuthenticateWebSocket(c.Request, clientID)
+	if !authResult.Success {
+		h.sendAuthError(conn, authResult.Error)
+		conn.Close()
+		return
+	}
+
+	// 创建增强会话
+	session := &EnhancedSession{
+		SessionID:     GenerateRequestID(),
+		ClientID:      clientID,
+		AuthSession:   authResult.Session,
+		ClientType:    c.Query("type"),
+		Subscriptions: make(map[string]bool),
+		RequestQueue:  make(map[string]*PendingRequest),
+		CreatedAt:     time.Now(),
+		LastActivity:  time.Now(),
+		Metadata:      make(map[string]interface{}),
+	}
+
+	// 注册会话
+	h.mutex.Lock()
+	h.sessions[session.SessionID] = session
+	h.mutex.Unlock()
+
+	// 发送认证成功消息
+	h.sendAuthSuccess(conn, session)
+
+	// 启动连接处理器
+	go h.handleConnection(conn, session)
+
+	h.logger.Info("增强WebSocket连接建立", map[string]interface{}{
+		"session_id": session.SessionID,
+		"client_id":  clientID,
+		"user_id":    authResult.Session.UserID,
+		"client_type": session.ClientType,
+	})
+}
+
+// handleConnection 处理WebSocket连接
+func (h *EnhancedWebSocketHandler) handleConnection(conn *websocket.Conn, session *EnhancedSession) {
+	defer func() {
+		conn.Close()
+		h.removeSession(session.SessionID)
+	}()
+
+	// 设置读取限制
+	conn.SetReadLimit(h.config.MaxMessageSize)
+
+	// 设置读取超时
+	conn.SetReadDeadline(time.Now().Add(h.config.PongWait))
+
+	// 设置pong处理器
+	conn.SetPongHandler(func(string) error {
+		session.LastPing = time.Now()
+		conn.SetReadDeadline(time.Now().Add(h.config.PongWait))
+		return nil
+	})
+
+	// 启动写入处理器
+	done := make(chan struct{})
+	go h.writePump(conn, session, done)
+
+	// 读取循环
+	for {
+		conn.SetReadDeadline(time.Now().Add(h.config.PongWait))
+
+		messageType, messageData, err := conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+				h.logger.Error("WebSocket意外关闭", map[string]interface{}{
+					"session_id": session.SessionID,
+					"error":      err.Error(),
+				})
+			}
+			break
+		}
+
+		// 只处理文本消息
+		if messageType != websocket.TextMessage {
+			continue
+		}
+
+		// 处理消息
+		h.handleMessage(conn, session, messageData)
+	}
+
+	close(done)
+}
+
+// handleMessage 处理WebSocket消息
+func (h *EnhancedWebSocketHandler) handleMessage(conn *websocket.Conn, session *EnhancedSession, data []byte) {
+	// 更新活动时间
+	session.LastActivity = time.Now()
+	h.auth.UpdateSessionActivity(session.AuthSession.SessionID)
+
+	// 解析消息
+	var msg WSMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInvalidRequest, "消息格式错误", err.Error()))
+		return
+	}
+
+	// 设置消息来源信息
+	msg.ClientID = session.ClientID
+	msg.SessionID = session.SessionID
+
+	// 验证消息
+	if err := ValidateMessage(&msg); err != nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInvalidRequest, "消息验证失败", err.Error()))
+		return
+	}
+
+	h.logger.Debug("收到WebSocket消息", map[string]interface{}{
+		"session_id": session.SessionID,
+		"message_type": msg.Type,
+		"request_id": msg.RequestID,
+	})
+
+	// 根据消息类型路由到相应处理器
+	switch msg.Type {
+	case MessageTypeHeartbeat:
+		h.handleHeartbeat(conn, session, &msg)
+	case MessageTypePosition:
+		h.handlePositionMessage(conn, session, &msg)
+	case MessageTypeRunningStatus:
+		h.handleStatusMessage(conn, session, &msg)
+	case MessageTypeHealthCheck:
+		h.handleHealthMessage(conn, session, &msg)
+	case MessageTypeDiagnostics:
+		h.handleDiagnosticsMessage(conn, session, &msg)
+	default:
+		h.sendError(conn, CreateWSError(ErrorCodeInvalidRequest, "未知消息类型", ""))
+	}
+}
+
+// handleHeartbeat 处理心跳消息
+func (h *EnhancedWebSocketHandler) handleHeartbeat(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	response := CreateWSResponse(msg.RequestID, MessageTypeHeartbeat, true, map[string]interface{}{
+		"timestamp":   time.Now().Unix(),
+		"server_time": time.Now().Format(time.RFC3339),
+		"session_id":  session.SessionID,
+	})
+
+	h.sendResponse(conn, response)
+}
+
+// handlePositionMessage 处理定位消息
+func (h *EnhancedWebSocketHandler) handlePositionMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	if h.positionHandler == nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInternalError, "定位功能未启用", ""))
+		return
+	}
+
+	// 检查权限
+	if !h.auth.ValidatePermission(session.AuthSession.SessionID, "position.control") {
+		h.sendError(conn, CreateWSError(ErrorCodeForbidden, "权限不足", "您没有设备定位权限"))
+		return
+	}
+
+	h.positionHandler.HandleMessage(conn, session, msg)
+}
+
+// handleStatusMessage 处理状态消息
+func (h *EnhancedWebSocketHandler) handleStatusMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	if h.statusHandler == nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInternalError, "状态监控功能未启用", ""))
+		return
+	}
+
+	// 检查权限
+	if !h.auth.ValidatePermission(session.AuthSession.SessionID, "status.view") {
+		h.sendError(conn, CreateWSError(ErrorCodeForbidden, "权限不足", "您没有状态查看权限"))
+		return
+	}
+
+	h.statusHandler.HandleMessage(conn, session, msg)
+}
+
+// handleHealthMessage 处理健康检查消息
+func (h *EnhancedWebSocketHandler) handleHealthMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	if h.healthHandler == nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInternalError, "健康检查功能未启用", ""))
+		return
+	}
+
+	// 检查权限
+	if !h.auth.ValidatePermission(session.AuthSession.SessionID, "health.check") {
+		h.sendError(conn, CreateWSError(ErrorCodeForbidden, "权限不足", "您没有健康检查权限"))
+		return
+	}
+
+	h.healthHandler.HandleMessage(conn, session, msg)
+}
+
+// handleDiagnosticsMessage 处理诊断消息
+func (h *EnhancedWebSocketHandler) handleDiagnosticsMessage(conn *websocket.Conn, session *EnhancedSession, msg *WSMessage) {
+	if h.diagnosticsHandler == nil {
+		h.sendError(conn, CreateWSError(ErrorCodeInternalError, "诊断功能未启用", ""))
+		return
+	}
+
+	// 检查权限
+	if !h.auth.ValidatePermission(session.AuthSession.SessionID, "diagnostics.run") {
+		h.sendError(conn, CreateWSError(ErrorCodeForbidden, "权限不足", "您没有设备诊断权限"))
+		return
+	}
+
+	h.diagnosticsHandler.HandleMessage(conn, session, msg)
+}
+
+// writePump 写入处理器
+func (h *EnhancedWebSocketHandler) writePump(conn *websocket.Conn, session *EnhancedSession, done <-chan struct{}) {
+	ticker := time.NewTicker(h.config.PingInterval)
+	defer func() {
+		ticker.Stop()
+		conn.Close()
+	}()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			// 发送ping
+			conn.SetWriteDeadline(time.Now().Add(h.config.WriteWait))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				h.logger.Error("发送ping失败", map[string]interface{}{
+					"session_id": session.SessionID,
+					"error":      err.Error(),
+				})
+				return
+			}
+		}
+	}
+}
+
+// sendResponse 发送响应
+func (h *EnhancedWebSocketHandler) sendResponse(conn *websocket.Conn, response *WSResponse) {
+	conn.SetWriteDeadline(time.Now().Add(h.config.WriteWait))
+
+	if err := conn.WriteJSON(response); err != nil {
+		h.logger.Error("发送响应失败", map[string]interface{}{
+			"error":      err.Error(),
+			"request_id": response.RequestID,
+		})
+	}
+}
+
+// sendError 发送错误
+func (h *EnhancedWebSocketHandler) sendError(conn *websocket.Conn, wsError *WSError) {
+	response := CreateWSResponse("", MessageTypeError, false, wsError)
+	h.sendResponse(conn, response)
+}
+
+// sendAuthSuccess 发送认证成功消息
+func (h *EnhancedWebSocketHandler) sendAuthSuccess(conn *websocket.Conn, session *EnhancedSession) {
+	response := CreateWSResponse("", MessageTypeAuthResult, true, map[string]interface{}{
+		"session_id": session.SessionID,
+		"client_id":  session.ClientID,
+		"user_info":  session.AuthSession,
+		"server_time": time.Now().Format(time.RFC3339),
+	})
+	h.sendResponse(conn, response)
+}
+
+// sendAuthError 发送认证错误
+func (h *EnhancedWebSocketHandler) sendAuthError(conn *websocket.Conn, wsError *WSError) {
+	response := CreateWSResponse("", MessageTypeAuthResult, false, wsError)
+	h.sendResponse(conn, response)
+}
+
+// 辅助方法
+
+func (h *EnhancedWebSocketHandler) initializeHandlers() {
+	// 初始化功能处理器
+	if h.isEndpointEnabled("position") {
+		h.positionHandler = NewPositionHandler(h.logger)
+	}
+	if h.isEndpointEnabled("status") {
+		h.statusHandler = NewRunningStatusHandler(h.logger)
+	}
+	if h.isEndpointEnabled("health") {
+		h.healthHandler = NewHealthCheckHandler(h.logger)
+	}
+	if h.isEndpointEnabled("diagnostics") {
+		h.diagnosticsHandler = NewDiagnosticsHandler(h.logger)
+	}
+}
+
+func (h *EnhancedWebSocketHandler) isEndpointEnabled(endpoint string) bool {
+	for _, ep := range h.config.Endpoints {
+		if ep == endpoint {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *EnhancedWebSocketHandler) removeSession(sessionID string) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	if session, exists := h.sessions[sessionID]; exists {
+		delete(h.sessions, sessionID)
+		h.auth.RemoveSession(session.AuthSession.SessionID)
+
+		h.logger.Info("WebSocket会话已移除", map[string]interface{}{
+			"session_id": sessionID,
+			"duration":   time.Since(session.CreatedAt).String(),
+		})
+	}
+}
+
+func (h *EnhancedWebSocketHandler) requestTimeoutChecker() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.checkRequestTimeouts()
+	}
+}
+
+func (h *EnhancedWebSocketHandler) checkRequestTimeouts() {
+	h.mutex.RLock()
+	defer h.mutex.RUnlock()
+
+	now := time.Now()
+	for _, session := range h.sessions {
+		for requestID, req := range session.RequestQueue {
+			if now.After(req.Timeout) {
+				// 请求超时，发送超时响应
+				if req.Callback != nil {
+					response := CreateWSResponse(requestID, req.MessageType, false,
+						CreateWSError(ErrorCodeTimeout, "请求超时", ""))
+					select {
+					case req.Callback <- response:
+					default:
+					}
+				}
+				delete(session.RequestQueue, requestID)
+			}
+		}
+	}
+}
+
+func (h *EnhancedWebSocketHandler) metricsCollector() {
+	if !h.config.EnableMetrics {
+		return
+	}
+
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.collectMetrics()
+	}
+}
+
+func (h *EnhancedWebSocketHandler) collectMetrics() {
+	h.mutex.RLock()
+	sessionCount := len(h.sessions)
+	totalRequests := 0
+
+	for _, session := range h.sessions {
+		totalRequests += len(session.RequestQueue)
+	}
+	h.mutex.RUnlock()
+
+	h.logger.Debug("WebSocket指标", map[string]interface{}{
+		"active_sessions": sessionCount,
+		"pending_requests": totalRequests,
+	})
+}
+
+// HandlePositionWebSocket 处理定位WebSocket连接
+func (h *EnhancedWebSocketHandler) HandlePositionWebSocket(c *gin.Context) {
+	if h.positionHandler != nil {
+		h.positionHandler.HandleWebSocket(c)
+	} else {
+		h.logger.Error("Position handler not initialized")
+		c.JSON(500, gin.H{"error": "Position handler not available"})
+	}
+}
+
+// HandleRunningStatusWebSocket 处理运行状态WebSocket连接
+func (h *EnhancedWebSocketHandler) HandleRunningStatusWebSocket(c *gin.Context) {
+	if h.statusHandler != nil {
+		h.statusHandler.HandleWebSocket(c)
+	} else {
+		h.logger.Error("Status handler not initialized")
+		c.JSON(500, gin.H{"error": "Status handler not available"})
+	}
+}
+
+// HandleHealthCheckWebSocket 处理健康检查WebSocket连接
+func (h *EnhancedWebSocketHandler) HandleHealthCheckWebSocket(c *gin.Context) {
+	if h.healthHandler != nil {
+		h.healthHandler.HandleWebSocket(c)
+	} else {
+		h.logger.Error("Health handler not initialized")
+		c.JSON(500, gin.H{"error": "Health handler not available"})
+	}
+}
+
+// HandleDiagnosticsWebSocket 处理诊断WebSocket连接
+func (h *EnhancedWebSocketHandler) HandleDiagnosticsWebSocket(c *gin.Context) {
+	if h.diagnosticsHandler != nil {
+		h.diagnosticsHandler.HandleWebSocket(c)
+	} else {
+		h.logger.Error("Diagnostics handler not initialized")
+		c.JSON(500, gin.H{"error": "Diagnostics handler not available"})
+	}
+}
+
+// GetActiveSessions 获取活跃会话列表
+func (h *EnhancedWebSocketHandler) GetActiveSessions(c *gin.Context) {
+	h.mutex.RLock()
+	sessions := make([]*EnhancedSession, 0, len(h.sessions))
+	for _, session := range h.sessions {
+		sessions = append(sessions, session)
+	}
+	h.mutex.RUnlock()
+
+	c.JSON(200, gin.H{
+		"sessions": sessions,
+		"count":    len(sessions),
+	})
+}
+
+// CloseSession 关闭指定会话
+func (h *EnhancedWebSocketHandler) CloseSession(c *gin.Context) {
+	sessionID := c.Param("sessionId")
+	if sessionID == "" {
+		c.JSON(400, gin.H{"error": "Session ID is required"})
+		return
+	}
+
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	if session, exists := h.sessions[sessionID]; exists {
+		if session.Conn != nil {
+			session.Conn.Close()
+		}
+		delete(h.sessions, sessionID)
+
+		h.logger.Info("Session closed", map[string]interface{}{
+			"session_id": sessionID,
+			"client_id":  session.ClientID,
+		})
+
+		c.JSON(200, gin.H{"message": "Session closed successfully"})
+	} else {
+		c.JSON(404, gin.H{"error": "Session not found"})
+	}
+}
